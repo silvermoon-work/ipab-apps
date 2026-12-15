@@ -1,10 +1,36 @@
 // @vitest-environment jsdom
 import { act } from "react";
+import type * as ReactDomClient from "react-dom/client";
 import {
   connectMcpAppView,
   type McpAppViewClient,
 } from "@ipab/mcp-apps-sdk/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const mountedRoots = vi.hoisted(() => new Set<{ unmount(): void }>());
+
+vi.mock("react-dom/client", async () => {
+  const actual =
+    await vi.importActual<typeof ReactDomClient>("react-dom/client");
+  return {
+    ...actual,
+    createRoot: (
+      ...args: Parameters<typeof actual.createRoot>
+    ): ReturnType<typeof actual.createRoot> => {
+      const root = actual.createRoot(...args);
+      const originalUnmount = root.unmount.bind(root);
+      const tracked = {
+        unmount: (): void => {
+          mountedRoots.delete(tracked);
+          originalUnmount();
+        },
+      };
+      mountedRoots.add(tracked);
+      root.unmount = tracked.unmount;
+      return root;
+    },
+  };
+});
 
 vi.mock("@ipab/mcp-apps-sdk/view", () => ({
   connectMcpAppView: vi.fn(),
@@ -19,7 +45,18 @@ describe("MCP Console viewport bootstrap (mock)", { tags: ["mock"] }, () => {
     delete document.documentElement.dataset.theme;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    for (const root of [...mountedRoots]) {
+      await act(async () => {
+        root.unmount();
+        await Promise.resolve();
+      });
+    }
+    await act(async () => {
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+    });
     document.body.replaceChildren();
     vi.unstubAllGlobals();
   });
