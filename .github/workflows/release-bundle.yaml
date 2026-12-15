@@ -1,0 +1,214 @@
+name: Release Bundle
+on:
+  push:
+    tags:
+      - "system-console@*"
+      - "open-note@*"
+      - "template-viewer@*"
+      - "skill-ipab@*"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Bundle or skill target to validate and build (dry-run)
+        required: true
+        type: choice
+        options:
+          - system-console
+          - open-note
+          - template-viewer
+          - skill-ipab
+      version:
+        description: Target version (e.g. 0.1.0-rc.1)
+        required: true
+        type: string
+permissions:
+  contents: write
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  release:
+    name:
+      Build and release ${{ github.event_name == 'workflow_dispatch' &&
+      inputs.target || github.ref_name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - uses: pnpm/action-setup@v6
+        with:
+          cache: true
+      - run: pnpm install --frozen-lockfile
+
+      - name: Parse target and version
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TARGET: ${{ inputs.target }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TARGET="$INPUT_TARGET"
+            VERSION="$INPUT_VERSION"
+            TAG="${TARGET}@${VERSION}"
+            DRY_RUN="true"
+          else
+            TAG="$REF_NAME"
+            TARGET="${TAG%@*}"
+            VERSION="${TAG#*@}"
+            DRY_RUN="false"
+          fi
+
+          case "$TARGET" in
+            system-console)
+              ASSET="app.console.car"
+              KIND="app"
+              ;;
+            open-note)
+              ASSET="app.open-note.car"
+              KIND="app"
+              ;;
+            template-viewer)
+              ASSET="app.template-viewer.car"
+              KIND="app"
+              ;;
+            skill-ipab)
+              ASSET="skill.ipab.car"
+              KIND="skill"
+              ;;
+            *)
+              echo "::error::Unsupported release target: $TARGET"
+              exit 1
+              ;;
+          esac
+
+          if [ -z "$VERSION" ] || [ "$VERSION" = "$TAG" ]; then
+            echo "::error::Invalid version in tag: $TAG"
+            exit 1
+          fi
+
+          {
+            echo "target=$TARGET"
+            echo "version=$VERSION"
+            echo "tag=$TAG"
+            echo "asset=$ASSET"
+            echo "kind=$KIND"
+            echo "dry_run=$DRY_RUN"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Validate and build bundle app
+        if: steps.meta.outputs.kind == 'app'
+        env:
+          TARGET: ${{ steps.meta.outputs.target }}
+          ASSET: ${{ steps.meta.outputs.asset }}
+        run: |
+          pnpm format-check
+          pnpm exec turbo run build --filter="@ipab/${TARGET}"
+          pnpm exec turbo run typecheck --filter="@ipab/${TARGET}"
+          pnpm lint
+          pnpm exec turbo run test-coverage --filter="@ipab/${TARGET}"
+          mkdir -p .release-artifacts
+          cp "bundles/${TARGET}/dist/app.car" ".release-artifacts/${ASSET}"
+
+      - name: Validate and build skill bundle
+        if: steps.meta.outputs.kind == 'skill'
+        env:
+          ASSET: ${{ steps.meta.outputs.asset }}
+        run: |
+          pnpm format-check
+          pnpm build-skill
+          mkdir -p .release-artifacts
+          cp "dist/skill.ipab.car" ".release-artifacts/${ASSET}"
+
+      - name: Inspect CAR and generate release-manifest.json
+        id: inspect
+        env:
+          TARGET: ${{ steps.meta.outputs.target }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          ASSET: ${{ steps.meta.outputs.asset }}
+          KIND: ${{ steps.meta.outputs.kind }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          node -e '
+            const { spawnSync } = require("node:child_process");
+            const { createHash } = require("node:crypto");
+            const { readFileSync, writeFileSync, mkdtempSync, rmSync } = require("node:fs");
+            const { join } = require("node:path");
+
+            const carPath = join(".release-artifacts", process.env.ASSET);
+            const work = mkdtempSync(join(process.cwd(), ".ipab-inspect-"));
+            try {
+              const res = spawnSync(
+                "pnpm",
+                ["exec", "ipab", "--state-dir", join(work, "state"), "bundle", "inspect", carPath, "--json"],
+                { encoding: "utf8", shell: false },
+              );
+              if (res.error) throw res.error;
+              if (res.status !== 0) {
+                process.stderr.write(res.stderr);
+                process.exit(res.status ?? 1);
+              }
+              const inspected = JSON.parse(res.stdout);
+              if (!inspected.cid) {
+                throw new Error("ipab bundle inspect did not return a root cid");
+              }
+              if (process.env.KIND === "skill" && inspected.manifest?.entry !== "SKILL.md") {
+                throw new Error(`Expected SKILL.md entry, got ${String(inspected.manifest?.entry)}`);
+              }
+              const sha256 = createHash("sha256").update(readFileSync(carPath)).digest("hex");
+              const manifest = {
+                id: process.env.TARGET,
+                tag: process.env.TAG,
+                version: process.env.VERSION,
+                asset: process.env.ASSET,
+                cid: inspected.cid,
+                sha256,
+                commit: process.env.COMMIT,
+              };
+              const outPath = join(".release-artifacts", "release-manifest.json");
+              writeFileSync(outPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+              console.log(JSON.stringify(manifest, null, 2));
+              if (process.env.GITHUB_OUTPUT) {
+                const { appendFileSync } = require("node:fs");
+                appendFileSync(process.env.GITHUB_OUTPUT, `cid=${manifest.cid}\nsha256=${manifest.sha256}\n`);
+              }
+            } finally {
+              rmSync(work, { recursive: true, force: true });
+            }
+          '
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          ASSET: ${{ steps.meta.outputs.asset }}
+          CID: ${{ steps.inspect.outputs.cid }}
+          SHA256: ${{ steps.inspect.outputs.sha256 }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          PRERELEASE_FLAG=""
+          if [[ "$VERSION" == *-* ]]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+          NOTES=$(cat <<EOF
+          Release \`${TAG}\`
+
+          - Asset: \`${ASSET}\`
+          - CID: \`${CID}\`
+          - SHA-256: \`${SHA256}\`
+          - Commit: \`${COMMIT}\`
+          EOF
+          )
+          gh release create "$TAG" \
+            ".release-artifacts/${ASSET}" \
+            ".release-artifacts/release-manifest.json" \
+            --title "$TAG" \
+            --notes "$NOTES" \
+            $PRERELEASE_FLAG
