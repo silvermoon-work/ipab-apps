@@ -16,8 +16,8 @@ catalog:
   "@ipab/bundle-preview-ui": 0.1.0-rc.0
   "@ipab/cli": 0.1.0-rc.25
   "@ipab/ipfs-store": 0.1.0-rc.10
-  "@ipab/mcp-apps-sdk": 0.1.0-rc.4
-  "@ipab/open-sdk": 0.1.0-rc.7
+  "@ipab/mcp-apps-sdk": 0.1.0-rc.5
+  "@ipab/open-sdk": 0.1.0-rc.8
   "@ipab/web-app-sdk": 0.1.0-rc.3
   "@modelcontextprotocol/sdk": 1.32.2
   "lucide-react": 1.88.0
@@ -55,6 +55,6 @@ minimumReleaseAgeExclude:
   - "@ipab/cli@0.1.0-rc.25"
   - "@ipab/hub-protocol@0.1.0-rc.1"
   - "@ipab/ipfs-store@0.1.0-rc.10"
-  - "@ipab/mcp-apps-sdk@0.1.0-rc.4"
-  - "@ipab/open-sdk@0.1.0-rc.7"
+  - "@ipab/mcp-apps-sdk@0.1.0-rc.5"
+  - "@ipab/open-sdk@0.1.0-rc.8"
   - "@ipab/web-app-sdk@0.1.0-rc.3"

@@ -32,19 +32,48 @@ iframe {
 }
 .floating-dock {
   position: fixed;
-  right: 14px;
-  bottom: 14px;
+  right: 16px;
+  bottom: 16px;
   z-index: 1000;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px;
+  gap: 5px;
+  padding: 5px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.92);
-  border: 1px solid rgba(148, 163, 184, 0.45);
-  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.16);
-  backdrop-filter: blur(8px);
+  background: linear-gradient(
+    180deg,
+    rgba(24, 33, 47, 0.96) 0%,
+    rgba(13, 19, 30, 0.98) 100%
+  );
+  color: #f1f5f9;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    0 0 0 1px rgba(15, 23, 42, 0.55),
+    0 4px 10px rgba(2, 6, 23, 0.34),
+    0 14px 32px rgba(2, 6, 23, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  backdrop-filter: blur(12px);
   user-select: none;
+  transition:
+    transform 140ms ease,
+    box-shadow 140ms ease,
+    border-color 140ms ease;
+}
+.floating-dock:hover {
+  transform: translateY(-1px);
+  box-shadow:
+    0 0 0 1px rgba(15, 23, 42, 0.6),
+    0 8px 16px rgba(2, 6, 23, 0.38),
+    0 18px 38px rgba(2, 6, 23, 0.48),
+    inset 0 1px 0 rgba(255, 255, 255, 0.26);
+}
+.floating-dock.is-dragging {
+  transform: scale(1.04);
+  box-shadow:
+    0 0 0 1px rgba(15, 23, 42, 0.65),
+    0 12px 24px rgba(2, 6, 23, 0.45),
+    0 24px 48px rgba(2, 6, 23, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 .floating-dock[data-side="right"] {
   flex-direction: row-reverse;
@@ -53,8 +82,12 @@ iframe {
   flex-direction: row;
 }
 .floating-dock[data-mode="inspect"] {
-  border-color: rgba(37, 99, 235, 0.65);
-  box-shadow: 0 6px 22px rgba(37, 99, 235, 0.28);
+  border-color: rgba(56, 189, 248, 0.72);
+  box-shadow:
+    0 0 0 2px rgba(14, 165, 233, 0.3),
+    0 6px 14px rgba(2, 6, 23, 0.4),
+    0 16px 34px rgba(14, 165, 233, 0.32),
+    inset 0 1px 0 rgba(186, 230, 253, 0.35);
 }
 .glyph-btn {
   position: relative;
@@ -67,31 +100,40 @@ iframe {
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: #334155;
+  color: #e2e8f0;
   cursor: pointer;
   flex-shrink: 0;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
 }
 .glyph-btn[hidden] {
   display: none;
 }
 .glyph-btn:hover {
-  background: rgba(148, 163, 184, 0.2);
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
 }
 .glyph-btn:focus-visible {
-  outline: 2px solid #2563eb;
+  outline: 2px solid #38bdf8;
   outline-offset: 2px;
 }
 .dock-anchor {
   cursor: grab;
   touch-action: none;
+  background: rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 .floating-dock.is-dragging .dock-anchor {
   cursor: grabbing;
 }
 .floating-dock[data-mode="inspect"] .dock-anchor,
 .glyph-btn[aria-pressed="true"] {
-  background: #2563eb;
-  color: #fff;
+  background: linear-gradient(180deg, #0ea5e9 0%, #0284c7 100%);
+  color: #ffffff;
+  box-shadow:
+    0 2px 8px rgba(14, 165, 233, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
 }
 .glyph-icon {
   display: inline-flex;
@@ -100,22 +142,25 @@ iframe {
 }
 .dock-badge {
   position: absolute;
-  top: -3px;
-  right: -3px;
-  min-width: 16px;
-  height: 16px;
+  top: -4px;
+  right: -4px;
+  min-width: 17px;
+  height: 17px;
   padding: 0 4px;
   border-radius: 999px;
-  background: #2563eb;
-  color: #fff;
+  background: #f59e0b;
+  color: #0f172a;
+  border: 1.5px solid #0f172a;
   font:
-    600 10px/16px "Segoe UI",
+    700 10px/14px "Segoe UI",
     sans-serif;
   text-align: center;
   pointer-events: none;
+  box-shadow: 0 2px 6px rgba(2, 6, 23, 0.45);
 }
 .floating-dock[data-mode="inspect"] .dock-badge {
-  background: #0f172a;
+  background: #facc15;
+  color: #0f172a;
 }
 .dock-actions {
   display: none;
@@ -126,95 +171,19 @@ iframe {
 .floating-dock:focus-within .dock-actions {
   display: flex;
 }
-.floating-dock.is-dragging .dock-actions,
-.floating-dock.is-dragging .dock-selections {
+.floating-dock.is-dragging .dock-actions {
   display: none;
-}
-.dock-selections {
-  display: none;
-  position: absolute;
-  max-width: min(320px, calc(100vw - 28px));
-  max-height: 180px;
-  overflow-y: auto;
-  padding: 6px;
-  gap: 4px;
-  flex-direction: column;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.96);
-  border: 1px solid rgba(148, 163, 184, 0.45);
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.18);
-  font-size: 12px;
-}
-.floating-dock:hover .dock-selections:not([hidden]),
-.floating-dock:focus-within .dock-selections:not([hidden]) {
-  display: flex;
-}
-.floating-dock[data-side="right"] .dock-selections {
-  right: 0;
-}
-.floating-dock[data-side="left"] .dock-selections {
-  left: 0;
-}
-.floating-dock[data-vside="bottom"] .dock-selections {
-  bottom: calc(100% + 6px);
-}
-.floating-dock[data-vside="top"] .dock-selections {
-  top: calc(100% + 6px);
-}
-.selection-chip {
-  display: inline-flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 3px 8px;
-  border-radius: 6px;
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
-  color: #1e3a8a;
-  overflow-wrap: anywhere;
-}
-.chip-remove {
-  border: 0;
-  background: transparent;
-  color: inherit;
-  padding: 0 4px;
-  line-height: 1;
-  font-size: 14px;
-  cursor: pointer;
-  flex-shrink: 0;
 }
 [role="alert"] {
   padding: 1rem;
   color: #a52132;
 }
-.web-app-shell[data-theme="dark"] .floating-dock,
-.web-app-shell[data-theme="dark"] .dock-selections {
-  background: rgba(15, 23, 42, 0.92);
-  border-color: rgba(100, 116, 139, 0.5);
-  color: #e2e8f0;
-}
-.web-app-shell[data-theme="dark"] .glyph-btn {
-  color: #e2e8f0;
-}
-.web-app-shell[data-theme="dark"] .selection-chip {
-  background: #1e3a5f;
-  border-color: #3b6ea5;
-  color: #dbeafe;
+.web-app-shell[data-theme="dark"] .floating-dock {
+  border-color: rgba(226, 232, 240, 0.28);
 }
 @media (prefers-color-scheme: dark) {
-  .floating-dock,
-  .dock-selections {
-    background: rgba(15, 23, 42, 0.92);
-    border-color: rgba(100, 116, 139, 0.5);
-    color: #e2e8f0;
-  }
-  .glyph-btn {
-    color: #e2e8f0;
-  }
-  .selection-chip {
-    background: #1e3a5f;
-    border-color: #3b6ea5;
-    color: #dbeafe;
+  .floating-dock {
+    border-color: rgba(226, 232, 240, 0.28);
   }
   [role="alert"] {
     color: #ffabb7;

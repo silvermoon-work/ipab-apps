@@ -478,25 +478,89 @@ function buildBootstrapScript(
     hoverTooltip.style.top = Math.max(4, tipTop) + "px";
   }
 
+  function makeOverlayBtn(symbol, title, onClick) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.setAttribute("data-ipab-overlay", "1");
+    btn.title = title;
+    btn.setAttribute("aria-label", title);
+    btn.textContent = symbol;
+    btn.style.cssText = "border:0;background:transparent;color:#e2e8f0;font:600 11px/1 ui-monospace,Consolas,monospace;padding:2px 4px;border-radius:999px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;";
+    btn.addEventListener("mouseenter", () => { btn.style.background = "rgba(255,255,255,0.18)"; btn.style.color = "#fff"; });
+    btn.addEventListener("mouseleave", () => { btn.style.background = "transparent"; btn.style.color = "#e2e8f0"; });
+    btn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      onClick(btn);
+    });
+    return btn;
+  }
+
   function renderPinned() {
     const host = ensurePinnedContainer();
     host.replaceChildren();
     pinned.forEach((item, index) => {
       if (!item.el || !item.el.isConnected) return;
       const r = item.el.getBoundingClientRect();
-      const box = document.createElement("div");
-      box.setAttribute("data-ipab-overlay", "1");
-      box.style.cssText = "position:fixed;pointer-events:none;border:2px solid #2563eb;background:rgba(37,99,235,0.12);border-radius:3px;box-sizing:border-box;";
-      box.style.left = r.left + "px";
-      box.style.top = r.top + "px";
-      box.style.width = r.width + "px";
-      box.style.height = r.height + "px";
-      const tag = document.createElement("span");
-      tag.setAttribute("data-ipab-overlay", "1");
-      tag.style.cssText = "position:absolute;top:-18px;left:-2px;background:#2563eb;color:#fff;font:600 10px/1.4 ui-monospace,Consolas,monospace;padding:0 5px;border-radius:3px;white-space:nowrap;";
-      tag.textContent = "#" + String(index + 1);
-      box.appendChild(tag);
-      host.appendChild(box);
+      const num = "#" + String(index + 1);
+      const pillTop = Math.max(4, r.top > 24 ? r.top - 22 : r.top + 2);
+      const pillLeft = Math.max(4, Math.min(window.innerWidth - 96, r.left));
+
+      if (!item.collapsed) {
+        const box = document.createElement("div");
+        box.setAttribute("data-ipab-overlay", "1");
+        box.style.cssText = "position:fixed;pointer-events:none;border:2px solid #0ea5e9;background:rgba(14,165,233,0.12);border-radius:4px;box-sizing:border-box;";
+        box.style.left = r.left + "px";
+        box.style.top = r.top + "px";
+        box.style.width = r.width + "px";
+        box.style.height = r.height + "px";
+        host.appendChild(box);
+      }
+
+      const pill = document.createElement("div");
+      pill.setAttribute("data-ipab-overlay", "1");
+      pill.style.cssText = "position:fixed;pointer-events:auto;display:inline-flex;align-items:center;gap:2px;padding:1px 4px 1px 6px;border-radius:999px;background:rgba(15,23,42,0.94);color:#f8fafc;border:1px solid rgba(56,189,248,0.65);box-shadow:0 3px 10px rgba(2,6,23,0.42);font:600 10px/1.4 ui-monospace,Consolas,monospace;white-space:nowrap;z-index:2147483646;";
+      pill.style.left = pillLeft + "px";
+      pill.style.top = pillTop + "px";
+
+      const labelBtn = document.createElement("button");
+      labelBtn.type = "button";
+      labelBtn.setAttribute("data-ipab-overlay", "1");
+      labelBtn.textContent = num;
+      labelBtn.title = item.collapsed ? "Expand " + num : "Collapse " + num;
+      labelBtn.style.cssText = "border:0;background:transparent;color:#38bdf8;font:700 10px/1.4 ui-monospace,Consolas,monospace;padding:1px 3px;cursor:pointer;";
+      labelBtn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        item.collapsed = !item.collapsed;
+        renderPinned();
+      });
+
+      const resendBtn = makeOverlayBtn("↻", "Resend to Agent", (btn) => {
+        window.parent.postMessage({ type: "ipab-web-app:resend-selections" }, "*");
+        btn.textContent = "✓";
+        setTimeout(() => { btn.textContent = "↻"; }, 700);
+      });
+
+      const collapseBtn = makeOverlayBtn(
+        item.collapsed ? "+" : "−",
+        item.collapsed ? "Expand highlight" : "Collapse to bubble",
+        () => {
+          item.collapsed = !item.collapsed;
+          renderPinned();
+        },
+      );
+
+      const removeBtn = makeOverlayBtn("×", "Remove " + num, () => {
+        const idx = pinned.indexOf(item);
+        if (idx >= 0) {
+          pinned.splice(idx, 1);
+          syncPinnedToParent();
+        }
+      });
+
+      pill.append(labelBtn, resendBtn, collapseBtn, removeBtn);
+      host.appendChild(pill);
     });
   }
 
@@ -530,14 +594,14 @@ function buildBootstrapScript(
       pinned.splice(existingIdx, 1);
     } else {
       const id = "sel-" + String(++selectionSeq);
-      pinned.push({ id, kind: "element", el, data: summarizeElement(el, id, "element") });
+      pinned.push({ id, kind: "element", el, collapsed: false, data: summarizeElement(el, id, "element") });
     }
     syncPinnedToParent();
   }
 
   function addTextSelection(el, text) {
     const id = "sel-" + String(++selectionSeq);
-    pinned.push({ id, kind: "text", el, data: summarizeElement(el, id, "text", text) });
+    pinned.push({ id, kind: "text", el, collapsed: false, data: summarizeElement(el, id, "text", text) });
     syncPinnedToParent();
   }
 

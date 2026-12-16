@@ -116,39 +116,27 @@ export function formatSelectionsModelContext(
   model: WebAppModel,
   selections: readonly WebAppSelection[],
 ): {
-  readonly content: readonly [{ readonly type: "text"; readonly text: string }];
-  readonly structuredContent: Record<string, unknown>;
+  readonly content: readonly {
+    readonly type: "text";
+    readonly text: string;
+  }[];
 } {
-  const headline = selections
-    .map((selection, index) => formatSelectionHeadline(selection, index))
-    .join(" · ");
-  const lines = [
-    headline,
-    `App: ${model.descriptor.title} (${model.bundleCid})`,
-  ];
-  selections.forEach((selection, index) => {
-    lines.push(
-      "",
-      `### #${String(index + 1)} ${selection.selector} (${selection.kind})`,
-      `- Page: ${selection.pagePath}`,
-      `- Bounds: ${String(Math.round(selection.rect.width))}x${String(Math.round(selection.rect.height))} at (${String(Math.round(selection.rect.x))}, ${String(Math.round(selection.rect.y))})`,
-    );
-    if (selection.text.length > 0) {
-      lines.push(`- Text: ${selection.text}`);
-    }
-    if (selection.htmlExcerpt.length > 0) {
-      lines.push("```html", selection.htmlExcerpt, "```");
-    }
-  });
   return {
-    content: [{ type: "text", text: lines.join("\n") }],
-    structuredContent: {
-      bundleCid: model.bundleCid,
-      title: model.descriptor.title,
-      selections: selections.map((selection, index) => ({
-        index: index + 1,
-        ...selection,
-      })),
-    },
+    content: selections.map((selection, index) => {
+      const lines = [
+        formatSelectionHeadline(selection, index),
+        `App: ${model.descriptor.title} (${model.bundleCid})`,
+        `Page: ${selection.pagePath}`,
+        `Kind: ${selection.kind}`,
+        `Bounds: ${String(Math.round(selection.rect.width))}x${String(Math.round(selection.rect.height))} at (${String(Math.round(selection.rect.x))}, ${String(Math.round(selection.rect.y))})`,
+      ];
+      if (selection.text.length > 0) {
+        lines.push(`Text: ${selection.text}`);
+      }
+      if (selection.htmlExcerpt.length > 0) {
+        lines.push("```html", selection.htmlExcerpt, "```");
+      }
+      return { type: "text" as const, text: lines.join("\n") };
+    }),
   };
 }

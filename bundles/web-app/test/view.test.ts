@@ -157,9 +157,9 @@ describe("Web App view", { tags: ["mock"] }, () => {
     const frame = root.querySelector("iframe")!;
     const dock = root.querySelector<HTMLElement>(".floating-dock")!;
     const selectBtn = root.querySelector<HTMLButtonElement>(".select-btn")!;
+    const resendBtn = root.querySelector<HTMLButtonElement>(".resend-btn")!;
     const clearBtn = root.querySelector<HTMLButtonElement>(".clear-btn")!;
     const badge = root.querySelector<HTMLElement>(".dock-badge")!;
-    const selectionPanel = root.querySelector<HTMLElement>(".dock-selections")!;
 
     expect(
       root.querySelector(".web-app-shell")?.getAttribute("data-theme"),
@@ -189,9 +189,10 @@ describe("Web App view", { tags: ["mock"] }, () => {
         source: frame.contentWindow,
       }),
     );
-    expect(selectionPanel.hidden).toBe(true);
+    expect(badge.hidden).toBe(true);
+    expect(resendBtn.hidden).toBe(true);
 
-    // Multiple selections update badge, numbered chips, and sync model context
+    // Multiple selections update badge, show resend/clear buttons, and sync N independent bubbles
     const longText = "a".repeat(60);
     window.dispatchEvent(
       new MessageEvent("message", {
@@ -223,55 +224,64 @@ describe("Web App view", { tags: ["mock"] }, () => {
         source: frame.contentWindow,
       }),
     );
-    expect(selectionPanel.hidden).toBe(false);
-    expect(selectionPanel.querySelectorAll(".selection-chip")).toHaveLength(2);
-    expect(selectionPanel.textContent).toContain("#1 button#increment");
-    expect(selectionPanel.textContent).toContain("...");
-    expect(selectionPanel.textContent).toContain("#2 img");
     expect(badge.hidden).toBe(false);
     expect(badge.textContent).toBe("2");
+    expect(resendBtn.hidden).toBe(false);
     expect(clearBtn.hidden).toBe(false);
-    expect(scheduleModelContext).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        content: [
-          expect.objectContaining({
-            type: "text",
-            text: expect.stringMatching(
-              /^#1 button#increment "a{25}\.\.\." · #2 img\n/,
-            ) as unknown,
-          }),
-        ],
-        structuredContent: expect.objectContaining({
-          bundleCid: SAMPLE_MODEL.bundleCid,
-          selections: expect.arrayContaining([
-            expect.objectContaining({
-              index: 1,
-              id: "sel-1",
-              selector: "button#increment",
-            }),
-            expect.objectContaining({
-              index: 2,
-              id: "sel-2",
-              selector: "img",
-            }),
-          ]) as unknown,
-        }) as unknown,
-      }),
-    );
+    expect(scheduleModelContext).toHaveBeenLastCalledWith({
+      content: [
+        {
+          type: "text",
+          text: expect.stringMatching(
+            /^#1 button#increment "a{25}\.\.\."\nApp: <script>Not HTML<\/script>/,
+          ) as unknown,
+        },
+        {
+          type: "text",
+          text: expect.stringMatching(
+            /^#2 img\nApp: <script>Not HTML<\/script>/,
+          ) as unknown,
+        },
+      ],
+    });
 
     // Leaving iframe notifies child frame to hide hover shading
     frame.dispatchEvent(new MouseEvent("mouseleave"));
 
-    // Removing a single chip keeps remaining selection and updates context
-    selectionPanel.querySelector<HTMLButtonElement>(".chip-remove")!.click();
-    expect(selectionPanel.querySelectorAll(".selection-chip")).toHaveLength(1);
-    expect(selectionPanel.textContent).toContain("#1 img");
-    expect(badge.textContent).toBe("1");
+    // Force-resending from either the dock button or overlay pill clears then re-pushes context
+    scheduleModelContext.mockClear();
+    resendBtn.click();
+    await Promise.resolve();
+    expect(scheduleModelContext).toHaveBeenNthCalledWith(1, null, {
+      debounceMs: 0,
+    });
+    expect(scheduleModelContext).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        content: expect.arrayContaining([
+          expect.objectContaining({ type: "text" }),
+        ]) as unknown,
+      }),
+      { debounceMs: 0 },
+    );
+
+    scheduleModelContext.mockClear();
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { type: "ipab-web-app:resend-selections" },
+        source: frame.contentWindow,
+      }),
+    );
+    await Promise.resolve();
+    expect(scheduleModelContext).toHaveBeenNthCalledWith(1, null, {
+      debounceMs: 0,
+    });
+    expect(scheduleModelContext).toHaveBeenCalledTimes(2);
 
     // Clear button resets all selections and sends null model context
     clearBtn.click();
-    expect(selectionPanel.hidden).toBe(true);
     expect(badge.hidden).toBe(true);
+    expect(resendBtn.hidden).toBe(true);
     expect(clearBtn.hidden).toBe(true);
     expect(scheduleModelContext).toHaveBeenLastCalledWith(null);
 
@@ -297,7 +307,7 @@ describe("Web App view", { tags: ["mock"] }, () => {
       }),
     );
     root.querySelector<HTMLButtonElement>(".reload-btn")!.click();
-    expect(selectionPanel.hidden).toBe(true);
+    expect(badge.hidden).toBe(true);
     expect(scheduleModelContext).toHaveBeenLastCalledWith(null);
 
     stateListener!({ model: SAMPLE_MODEL });

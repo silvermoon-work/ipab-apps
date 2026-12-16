@@ -29,6 +29,7 @@ const GLYPHS = {
   dock: "M3 4.5h10M3 8h10M3 11.5h6",
   inspect:
     "M2.5 8.5V3.5a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1V6.5M8.5 8.5l5 2-2.2.8-.8 2.2-2-5Z",
+  resend: "M2.5 8l10.5-4.5-3.2 10-2.1-3.8L2.5 8Zm5.2 1.7 5.3-6.2",
   clear: "M4 4l8 8M12 4l-8 8",
   reload: "M13 8a5 5 0 1 1-1.35-3.4M13 2.5v2.6h-2.6",
 } as const;
@@ -63,6 +64,7 @@ function resolveTheme(context: McpAppHostContext, fallback: string): string {
 export interface MountWebAppOptions {
   readonly onSelectionsChange?: (
     selections: readonly WebAppSelection[],
+    options?: { readonly force?: boolean },
   ) => void;
 }
 
@@ -124,6 +126,14 @@ export function mountWebApp(
   selectBtn.title = "Inspect";
   selectBtn.append(createGlyphSvg(doc, GLYPHS.inspect));
 
+  const resendBtn = doc.createElement("button");
+  resendBtn.type = "button";
+  resendBtn.className = "glyph-btn resend-btn";
+  resendBtn.setAttribute("aria-label", "Resend");
+  resendBtn.title = "Resend selections to Agent";
+  resendBtn.hidden = true;
+  resendBtn.append(createGlyphSvg(doc, GLYPHS.resend));
+
   const clearBtn = doc.createElement("button");
   clearBtn.type = "button";
   clearBtn.className = "glyph-btn clear-btn";
@@ -139,14 +149,9 @@ export function mountWebApp(
   reloadBtn.title = "Reload";
   reloadBtn.append(createGlyphSvg(doc, GLYPHS.reload));
 
-  actions.append(selectBtn, clearBtn, reloadBtn);
+  actions.append(selectBtn, resendBtn, clearBtn, reloadBtn);
 
-  const selectionPanel = doc.createElement("div");
-  selectionPanel.className = "dock-selections";
-  selectionPanel.setAttribute("role", "status");
-  selectionPanel.hidden = true;
-
-  dock.append(anchorBtn, actions, selectionPanel);
+  dock.append(anchorBtn, actions);
 
   let dockX: number | null = null;
   let dockY: number | null = null;
@@ -267,50 +272,21 @@ export function mountWebApp(
   const applySelections = (
     selections: readonly WebAppSelection[],
     notifyFrame: boolean,
+    force = false,
   ) => {
     activeSelections = selections;
-    selectionPanel.replaceChildren();
     if (selections.length > 0) {
       countBadge.textContent = String(selections.length);
       countBadge.hidden = false;
+      resendBtn.hidden = false;
       clearBtn.hidden = false;
       clearBtn.title = `Clear (${String(selections.length)})`;
-      selections.forEach((selection, index) => {
-        const chip = doc.createElement("span");
-        chip.className = "selection-chip";
-        const label = doc.createElement("span");
-        const preview =
-          selection.text.length > 36
-            ? `${selection.text.slice(0, 33)}...`
-            : selection.text;
-        label.textContent = preview
-          ? `#${String(index + 1)} ${selection.selector} — "${preview}"`
-          : `#${String(index + 1)} ${selection.selector}`;
-        const removeBtn = doc.createElement("button");
-        removeBtn.type = "button";
-        removeBtn.className = "chip-remove";
-        removeBtn.setAttribute("aria-label", `Remove #${String(index + 1)}`);
-        removeBtn.textContent = "×";
-        removeBtn.addEventListener("click", () => {
-          const next = activeSelections.filter(
-            (item) => item.id !== selection.id,
-          );
-          frame.contentWindow?.postMessage(
-            { type: "ipab-web-app:remove-selection", id: selection.id },
-            "*",
-          );
-          applySelections(next, false);
-        });
-        chip.append(label, removeBtn);
-        selectionPanel.append(chip);
-      });
-      selectionPanel.hidden = false;
     } else {
       countBadge.textContent = "";
       countBadge.hidden = true;
+      resendBtn.hidden = true;
       clearBtn.hidden = true;
       clearBtn.title = "Clear";
-      selectionPanel.hidden = true;
       if (notifyFrame) {
         frame.contentWindow?.postMessage(
           { type: "ipab-web-app:clear-selection" },
@@ -318,7 +294,10 @@ export function mountWebApp(
         );
       }
     }
-    options.onSelectionsChange?.(activeSelections);
+    options.onSelectionsChange?.(
+      activeSelections,
+      force ? { force: true } : {},
+    );
   };
 
   const renderPage = (pagePath: string) => {
@@ -342,6 +321,12 @@ export function mountWebApp(
 
   selectBtn.addEventListener("click", () => {
     syncSelectMode(!selectMode, true);
+  });
+
+  resendBtn.addEventListener("click", () => {
+    if (activeSelections.length > 0) {
+      applySelections(activeSelections, false, true);
+    }
   });
 
   clearBtn.addEventListener("click", () => {
@@ -383,6 +368,14 @@ export function mountWebApp(
       if (parsed.success) {
         applySelections(parsed.data, false);
       }
+      return;
+    }
+
+    if (
+      data.type === "ipab-web-app:resend-selections" &&
+      activeSelections.length > 0
+    ) {
+      applySelections(activeSelections, false, true);
     }
   };
 
@@ -416,11 +409,18 @@ export const mountWebAppView: ViewerViewMount<WebAppModel, HTMLElement> = (
   runtime: ViewerViewRuntime<WebAppModel>,
 ) => {
   const mounted = mountWebApp(container, runtime.current.model, {
-    onSelectionsChange(selections) {
+    onSelectionsChange(selections, changeOptions) {
       const params =
         selections.length > 0
           ? formatSelectionsModelContext(runtime.current.model, selections)
           : null;
+      if (changeOptions?.force && params !== null) {
+        void runtime
+          .scheduleModelContext(null, { debounceMs: 0 })
+          .then(() => runtime.scheduleModelContext(params, { debounceMs: 0 }))
+          .catch(() => {});
+        return;
+      }
       void runtime.scheduleModelContext(params).catch(() => {});
     },
   });
