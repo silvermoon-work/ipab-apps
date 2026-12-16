@@ -12,6 +12,9 @@ Diagnostics.
   `session_exec({ app: "builtin://console", openBrowser: false })`.
 - **Dual UI**: renders native MCP Apps UI inside Daemon `ui://ipab/session-host`
   and serves an independent loopback Web UI, sharing one typed query/close core.
+- **Initial Swarm**: uses the configured CLI default, or `local` without a
+  notice when no default is set. Invalid configured defaults still require
+  selection.
 - **Least privilege**: host verifies the exact packaged App CID before issuing a
   scoped capability grant; Daemon Bearer tokens are never exposed to the browser
   or ordinary Apps.

@@ -895,26 +895,6 @@ function ConsoleAppInner({
           </div>
         )}
 
-        {swarmCtx.selectionState === "unset-default" &&
-          swarmCtx.selectionNotice &&
-          !swarmCtx.noticeDismissed && (
-            <div className="notice-banner" role="status">
-              <span>
-                <strong>未设置 CLI 默认 Swarm：</strong>
-                {swarmCtx.selectionNotice}
-              </span>
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label="关闭提示"
-                title="关闭提示"
-                onClick={swarmCtx.dismissNotice}
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
-            </div>
-          )}
-
         {swarmCtx.selectionState === "ready" &&
           swarmCtx.selectionNotice &&
           !swarmCtx.noticeDismissed && (

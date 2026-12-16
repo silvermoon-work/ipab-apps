@@ -18,7 +18,6 @@ import type {
 export type SelectionState =
   | "loading"
   | "ready"
-  | "unset-default"
   | "invalid-default"
   | "removed"
   | "identity-changed"
@@ -233,8 +232,8 @@ export function SwarmSelectionProvider({
                 url: null,
               };
           setSelectedIdentityKey(key);
-          updateSelectionState("unset-default");
-          setSelectionNotice(resolution.reason);
+          updateSelectionState("ready");
+          setSelectionNotice(null);
           setNoticeDismissed(false);
           return;
         }
@@ -272,10 +271,7 @@ export function SwarmSelectionProvider({
           alias: matched.alias,
           url: matched.url,
         };
-        if (
-          selectionStateRef.current !== "unset-default" &&
-          selectionStateRef.current !== "ready"
-        ) {
+        if (selectionStateRef.current !== "ready") {
           updateSelectionState("ready");
         }
       } else {

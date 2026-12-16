@@ -1816,7 +1816,7 @@ describe(
 
       const lsSpy = vi.spyOn(Storage.prototype, "setItem");
       try {
-        // 1. unset -> defaults to local with dismissible status notice
+        // 1. unset -> defaults to local without a notice
         const unsetClient = makeFakeClient();
         vi.mocked(unsetClient.swarms).mockResolvedValue(
           sampleSwarmsResponse({
@@ -1844,17 +1844,8 @@ describe(
           await Promise.resolve();
         });
         expect(getSwarmProfileTriggerText(c1)).toContain("local");
-        expect(c1.querySelector('[role="status"]')?.textContent).toContain(
-          "CLI default Swarm is not set.",
-        );
-        const dismissNoticeBtn = [...c1.querySelectorAll("button")].find((b) =>
-          buttonLabel(b).includes("关闭提示"),
-        )!;
-        await act(async () => {
-          dismissNoticeBtn.click();
-          await Promise.resolve();
-        });
         expect(c1.querySelector('[role="status"]')).toBeNull();
+        expect(c1.querySelector('[role="alert"]')).toBeNull();
         await act(async () => {
           r1.unmount();
           await Promise.resolve();
