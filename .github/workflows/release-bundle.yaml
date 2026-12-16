@@ -5,18 +5,16 @@ on:
       - "system-console@*"
       - "open-note@*"
       - "template-viewer@*"
-      - "skill-ipab@*"
   workflow_dispatch:
     inputs:
       target:
-        description: Bundle or skill target to validate and build (dry-run)
+        description: Bundle target to validate and build (dry-run)
         required: true
         type: choice
         options:
           - system-console
           - open-note
           - template-viewer
-          - skill-ipab
       version:
         description: Target version (e.g. 0.1.0-rc.1)
         required: true
@@ -66,19 +64,12 @@ jobs:
           case "$TARGET" in
             system-console)
               ASSET="app.console.car"
-              KIND="app"
               ;;
             open-note)
               ASSET="app.open-note.car"
-              KIND="app"
               ;;
             template-viewer)
               ASSET="app.template-viewer.car"
-              KIND="app"
-              ;;
-            skill-ipab)
-              ASSET="skill.ipab.car"
-              KIND="skill"
               ;;
             *)
               echo "::error::Unsupported release target: $TARGET"
@@ -96,12 +87,10 @@ jobs:
             echo "version=$VERSION"
             echo "tag=$TAG"
             echo "asset=$ASSET"
-            echo "kind=$KIND"
             echo "dry_run=$DRY_RUN"
           } >> "$GITHUB_OUTPUT"
 
       - name: Validate and build bundle app
-        if: steps.meta.outputs.kind == 'app'
         env:
           TARGET: ${{ steps.meta.outputs.target }}
           ASSET: ${{ steps.meta.outputs.asset }}
@@ -114,16 +103,6 @@ jobs:
           mkdir -p .release-artifacts
           cp "bundles/${TARGET}/dist/app.car" ".release-artifacts/${ASSET}"
 
-      - name: Validate and build skill bundle
-        if: steps.meta.outputs.kind == 'skill'
-        env:
-          ASSET: ${{ steps.meta.outputs.asset }}
-        run: |
-          pnpm format-check
-          pnpm build-skill
-          mkdir -p .release-artifacts
-          cp "dist/skill.ipab.car" ".release-artifacts/${ASSET}"
-
       - name: Inspect CAR and generate release-manifest.json
         id: inspect
         env:
@@ -131,7 +110,6 @@ jobs:
           TAG: ${{ steps.meta.outputs.tag }}
           VERSION: ${{ steps.meta.outputs.version }}
           ASSET: ${{ steps.meta.outputs.asset }}
-          KIND: ${{ steps.meta.outputs.kind }}
           COMMIT: ${{ github.sha }}
         run: |
           node -e '
@@ -156,9 +134,6 @@ jobs:
               const inspected = JSON.parse(res.stdout);
               if (!inspected.cid) {
                 throw new Error("ipab bundle inspect did not return a root cid");
-              }
-              if (process.env.KIND === "skill" && inspected.manifest?.entry !== "SKILL.md") {
-                throw new Error(`Expected SKILL.md entry, got ${String(inspected.manifest?.entry)}`);
               }
               const sha256 = createHash("sha256").update(readFileSync(carPath)).digest("hex");
               const manifest = {
