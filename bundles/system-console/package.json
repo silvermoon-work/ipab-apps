@@ -18,6 +18,7 @@
   "dependencies": {
     "@ipab/app-sdk": "catalog:",
     "@ipab/bundle": "catalog:",
+    "@ipab/bundle-preview-ui": "catalog:",
     "@ipab/mcp-apps-sdk": "catalog:",
     "lucide-react": "catalog:",
     "multiformats": "catalog:",
