@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1301,6 +1304,76 @@ describe(
         });
         container.remove();
       }
+    });
+
+    it("maps --ipab-snapshot-* theme tokens to defined light and dark CSS variables without undefined var() references", () => {
+      const stylePath = resolve(
+        dirname(fileURLToPath(import.meta.url)),
+        "../src/web/style.css",
+      );
+      const css = readFileSync(stylePath, "utf8");
+
+      const snapshotsRuleMatch =
+        /\.inspector-preview-snapshots-wrap\s*\{([^}]*)\}/.exec(css);
+      expect(snapshotsRuleMatch).not.toBeNull();
+      const snapshotsRuleBody = snapshotsRuleMatch![1]!;
+      expect(snapshotsRuleBody).toContain("--ipab-snapshot-fg: var(--ink);");
+      expect(snapshotsRuleBody).toContain(
+        "--ipab-snapshot-muted: var(--muted);",
+      );
+      expect(snapshotsRuleBody).toContain(
+        "--ipab-snapshot-surface: var(--surface-alt);",
+      );
+      expect(snapshotsRuleBody).toContain(
+        "--ipab-snapshot-border: var(--border);",
+      );
+      expect(snapshotsRuleBody).toContain(
+        "--ipab-snapshot-accent: var(--accent, #2563eb);",
+      );
+
+      const extractDefinedVars = (block: string): Set<string> => {
+        const vars = new Set<string>();
+        for (const match of block.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)) {
+          vars.add(match[1]!);
+        }
+        return vars;
+      };
+
+      const lightRootMatch = /:root\s*\{([^}]*)\}/.exec(css);
+      const darkRootMatch = /:root\[data-theme="dark"\]\s*\{([^}]*)\}/.exec(
+        css,
+      );
+      const mediaDarkMatch =
+        /:root:not\(\[data-theme="light"\]\)\s*\{([^}]*)\}/.exec(css);
+      expect(lightRootMatch).not.toBeNull();
+      expect(darkRootMatch).not.toBeNull();
+      expect(mediaDarkMatch).not.toBeNull();
+
+      const lightVars = extractDefinedVars(lightRootMatch![1]!);
+      const darkVars = extractDefinedVars(darkRootMatch![1]!);
+      const mediaDarkVars = extractDefinedVars(mediaDarkMatch![1]!);
+
+      for (const token of [
+        "--ink",
+        "--muted",
+        "--surface-alt",
+        "--border",
+        "--accent",
+      ]) {
+        expect(lightVars.has(token)).toBe(true);
+        expect(darkVars.has(token)).toBe(true);
+        expect(mediaDarkVars.has(token)).toBe(true);
+      }
+
+      const allDefinedVars = extractDefinedVars(css);
+      const undefinedRefs: string[] = [];
+      for (const match of css.matchAll(/var\(\s*(--[a-zA-Z0-9_-]+)/g)) {
+        const varName = match[1]!;
+        if (!allDefinedVars.has(varName)) {
+          undefinedRefs.push(varName);
+        }
+      }
+      expect(undefinedRefs).toEqual([]);
     });
   },
 );

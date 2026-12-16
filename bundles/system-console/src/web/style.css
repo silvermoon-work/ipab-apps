@@ -1590,7 +1590,7 @@ details.settings-details[open] > summary {
 /* File Inspector Static Thumbnail, Snapshots & Degradation Notice */
 .inspector-preview-snapshots-wrap {
   width: 100%;
-  --ipab-snapshot-fg: var(--text);
+  --ipab-snapshot-fg: var(--ink);
   --ipab-snapshot-muted: var(--muted);
   --ipab-snapshot-surface: var(--surface-alt);
   --ipab-snapshot-border: var(--border);
