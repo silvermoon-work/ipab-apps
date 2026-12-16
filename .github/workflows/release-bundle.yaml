@@ -5,6 +5,7 @@ on:
       - "system-console@*"
       - "open-note@*"
       - "template-viewer@*"
+      - "web-app@*"
   workflow_dispatch:
     inputs:
       target:
@@ -15,6 +16,7 @@ on:
           - system-console
           - open-note
           - template-viewer
+          - web-app
       version:
         description: Target version (e.g. 0.1.0-rc.1)
         required: true
@@ -70,6 +72,9 @@ jobs:
               ;;
             template-viewer)
               ASSET="app.template-viewer.car"
+              ;;
+            web-app)
+              ASSET="app.web-app.car"
               ;;
             *)
               echo "::error::Unsupported release target: $TARGET"

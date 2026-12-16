@@ -1,0 +1,40 @@
+:root {
+  color: #243a52;
+  background: #edf2f7;
+  font:
+    16px/1.6 "Segoe UI",
+    sans-serif;
+}
+body {
+  margin: 0;
+}
+main {
+  max-width: 36rem;
+  margin: 8vh auto;
+  padding: 2rem;
+}
+h1 {
+  font-size: clamp(2rem, 6vw, 3rem);
+  line-height: 1.1;
+}
+output {
+  display: block;
+  font-size: 5rem;
+  font-variant-numeric: tabular-nums;
+}
+button {
+  color: #fff;
+  background: #243a52;
+  border: 0;
+  border-radius: 0.4rem;
+  padding: 0.7rem 1.2rem;
+  font: inherit;
+  cursor: pointer;
+}
+a {
+  color: #243a52;
+}
+:focus-visible {
+  outline: 3px solid #4779ab;
+  outline-offset: 4px;
+}

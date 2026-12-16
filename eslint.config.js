@@ -58,4 +58,10 @@ export default tseslint.config(
       globals: globals.node,
     },
   },
+  {
+    files: ["bundles/*/content/web/**/*.js"],
+    languageOptions: {
+      globals: globals.browser,
+    },
+  },
 );

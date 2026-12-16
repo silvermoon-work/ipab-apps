@@ -1,0 +1,19 @@
+{
+  "contentType": "application/yaml",
+  "schema": {
+    "$id": "urn:ipab:web-app.v1",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["version", "title", "entry"],
+    "properties": {
+      "version": { "const": 1 },
+      "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+      "entry": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 1024,
+        "pattern": "\\.[Hh][Tt][Mm][Ll]?$"
+      }
+    }
+  }
+}
