@@ -76,3 +76,79 @@ export const webAppModelSchema = z
   .strict();
 
 export type WebAppModel = z.infer<typeof webAppModelSchema>;
+
+export const webAppSelectionSchema = z
+  .object({
+    id: z.string().min(1).max(64),
+    kind: z.enum(["element", "text"]),
+    pagePath: z.string().min(1).max(1024),
+    selector: z.string().min(1).max(512),
+    tag: z.string().min(1).max(64),
+    text: z.string().max(400),
+    htmlExcerpt: z.string().max(1000),
+    rect: z
+      .object({
+        x: z.number().finite(),
+        y: z.number().finite(),
+        width: z.number().finite().nonnegative(),
+        height: z.number().finite().nonnegative(),
+      })
+      .strict(),
+  })
+  .strict();
+
+export type WebAppSelection = z.infer<typeof webAppSelectionSchema>;
+
+function formatSelectionHeadline(
+  selection: WebAppSelection,
+  index: number,
+): string {
+  const snippet =
+    selection.text.length > 28
+      ? `${selection.text.slice(0, 25)}...`
+      : selection.text;
+  return snippet
+    ? `#${String(index + 1)} ${selection.selector} "${snippet}"`
+    : `#${String(index + 1)} ${selection.selector}`;
+}
+
+export function formatSelectionsModelContext(
+  model: WebAppModel,
+  selections: readonly WebAppSelection[],
+): {
+  readonly content: readonly [{ readonly type: "text"; readonly text: string }];
+  readonly structuredContent: Record<string, unknown>;
+} {
+  const headline = selections
+    .map((selection, index) => formatSelectionHeadline(selection, index))
+    .join(" · ");
+  const lines = [
+    headline,
+    `App: ${model.descriptor.title} (${model.bundleCid})`,
+  ];
+  selections.forEach((selection, index) => {
+    lines.push(
+      "",
+      `### #${String(index + 1)} ${selection.selector} (${selection.kind})`,
+      `- Page: ${selection.pagePath}`,
+      `- Bounds: ${String(Math.round(selection.rect.width))}x${String(Math.round(selection.rect.height))} at (${String(Math.round(selection.rect.x))}, ${String(Math.round(selection.rect.y))})`,
+    );
+    if (selection.text.length > 0) {
+      lines.push(`- Text: ${selection.text}`);
+    }
+    if (selection.htmlExcerpt.length > 0) {
+      lines.push("```html", selection.htmlExcerpt, "```");
+    }
+  });
+  return {
+    content: [{ type: "text", text: lines.join("\n") }],
+    structuredContent: {
+      bundleCid: model.bundleCid,
+      title: model.descriptor.title,
+      selections: selections.map((selection, index) => ({
+        index: index + 1,
+        ...selection,
+      })),
+    },
+  };
+}

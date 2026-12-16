@@ -351,6 +351,7 @@ function buildBootstrapScript(
     return new Response(decodeBytes(entry), { status: 200, headers: { "content-type": entry.mimeType } });
   };
   document.addEventListener("click", (event) => {
+    if (selectMode) return;
     const target = event.target instanceof Element ? event.target.closest("a[href]") : null;
     if (!target) return;
     const href = target.getAttribute("href") || "";
@@ -360,6 +361,319 @@ function buildBootstrapScript(
     if (entry && entry.mimeType.startsWith("text/html")) {
       event.preventDefault();
       window.parent.postMessage({ type: "ipab-web-app:navigate", path: resolved }, "*");
+    }
+  });
+
+  let selectMode = false;
+  let selectionSeq = 0;
+  let hoverLayer = null;
+  let hoverMargin = null;
+  let hoverPadding = null;
+  let hoverContent = null;
+  let hoverTooltip = null;
+  let pinnedContainer = null;
+  let contextMenu = null;
+  const pinned = [];
+
+  function mountRoot() {
+    return document.body || document.documentElement;
+  }
+
+  function isOverlayNode(node) {
+    return node instanceof Element && node.closest("[data-ipab-overlay]") !== null;
+  }
+
+  function ensureHoverLayer() {
+    if (hoverLayer) return hoverLayer;
+    hoverLayer = document.createElement("div");
+    hoverLayer.setAttribute("data-ipab-overlay", "1");
+    hoverLayer.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483645;display:none;";
+    hoverMargin = document.createElement("div");
+    hoverMargin.style.cssText = "position:fixed;pointer-events:none;background:rgba(246,178,107,0.35);box-sizing:border-box;";
+    hoverPadding = document.createElement("div");
+    hoverPadding.style.cssText = "position:fixed;pointer-events:none;background:rgba(147,196,125,0.35);box-sizing:border-box;";
+    hoverContent = document.createElement("div");
+    hoverContent.style.cssText = "position:fixed;pointer-events:none;background:rgba(111,168,220,0.4);border:1.5px solid #2563eb;box-sizing:border-box;";
+    hoverTooltip = document.createElement("div");
+    hoverTooltip.style.cssText = "position:fixed;pointer-events:none;background:#1e293b;color:#f8fafc;font:11px/1.4 ui-monospace,Consolas,monospace;padding:3px 7px;border-radius:4px;box-shadow:0 4px 12px rgba(0,0,0,0.28);white-space:nowrap;max-width:320px;overflow:hidden;text-overflow:ellipsis;";
+    hoverLayer.append(hoverMargin, hoverPadding, hoverContent, hoverTooltip);
+    mountRoot().appendChild(hoverLayer);
+    return hoverLayer;
+  }
+
+  function hideHover() {
+    if (hoverLayer) hoverLayer.style.display = "none";
+  }
+
+  function ensurePinnedContainer() {
+    if (pinnedContainer) return pinnedContainer;
+    pinnedContainer = document.createElement("div");
+    pinnedContainer.setAttribute("data-ipab-overlay", "1");
+    pinnedContainer.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483644;";
+    mountRoot().appendChild(pinnedContainer);
+    return pinnedContainer;
+  }
+
+  function hideMenu() {
+    if (contextMenu) contextMenu.style.display = "none";
+    if (!selectMode) hideHover();
+  }
+
+  function buildSelector(el) {
+    const parts = [];
+    let current = el;
+    for (let depth = 0; current && current.nodeType === 1 && depth < 4; depth++) {
+      const tag = current.tagName.toLowerCase();
+      if (current.id && /^[A-Za-z_][\\w-]*$/.test(current.id)) {
+        parts.unshift(tag + "#" + current.id);
+        break;
+      }
+      const classes = typeof current.className === "string"
+        ? current.className.trim().split(/\\s+/).filter((c) => /^[A-Za-z_][\\w-]*$/.test(c)).slice(0, 2)
+        : [];
+      let seg = tag + (classes.length ? "." + classes.join(".") : "");
+      if (current.parentElement) {
+        const siblings = Array.from(current.parentElement.children).filter((s) => s.tagName === current.tagName);
+        if (siblings.length > 1) seg += ":nth-of-type(" + String(siblings.indexOf(current) + 1) + ")";
+      }
+      parts.unshift(seg);
+      if (tag === "body" || tag === "html") break;
+      current = current.parentElement;
+    }
+    return (parts.join(" > ") || el.tagName.toLowerCase()).slice(0, 512);
+  }
+
+  function px(val) {
+    const n = parseFloat(val);
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  function paintHover(el) {
+    ensureHoverLayer();
+    const r = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    const mt = px(cs.marginTop), mr = px(cs.marginRight), mb = px(cs.marginBottom), ml = px(cs.marginLeft);
+    const bt = px(cs.borderTopWidth), br = px(cs.borderRightWidth), bb = px(cs.borderBottomWidth), bl = px(cs.borderLeftWidth);
+    const pt = px(cs.paddingTop), pr = px(cs.paddingRight), pb = px(cs.paddingBottom), pl = px(cs.paddingLeft);
+
+    hoverLayer.style.display = "block";
+    hoverMargin.style.left = (r.left - ml) + "px";
+    hoverMargin.style.top = (r.top - mt) + "px";
+    hoverMargin.style.width = Math.max(0, r.width + ml + mr) + "px";
+    hoverMargin.style.height = Math.max(0, r.height + mt + mb) + "px";
+
+    hoverPadding.style.left = (r.left + bl) + "px";
+    hoverPadding.style.top = (r.top + bt) + "px";
+    hoverPadding.style.width = Math.max(0, r.width - bl - br) + "px";
+    hoverPadding.style.height = Math.max(0, r.height - bt - bb) + "px";
+
+    hoverContent.style.left = (r.left + bl + pl) + "px";
+    hoverContent.style.top = (r.top + bt + pt) + "px";
+    hoverContent.style.width = Math.max(0, r.width - bl - br - pl - pr) + "px";
+    hoverContent.style.height = Math.max(0, r.height - bt - bb - pt - pb) + "px";
+
+    hoverTooltip.textContent = buildSelector(el) + "  " + Math.round(r.width) + " × " + Math.round(r.height);
+    const tipTop = r.top > 28 ? r.top - 26 : Math.min(window.innerHeight - 26, r.bottom + 6);
+    hoverTooltip.style.left = Math.max(6, Math.min(window.innerWidth - 200, r.left)) + "px";
+    hoverTooltip.style.top = Math.max(4, tipTop) + "px";
+  }
+
+  function renderPinned() {
+    const host = ensurePinnedContainer();
+    host.replaceChildren();
+    pinned.forEach((item, index) => {
+      if (!item.el || !item.el.isConnected) return;
+      const r = item.el.getBoundingClientRect();
+      const box = document.createElement("div");
+      box.setAttribute("data-ipab-overlay", "1");
+      box.style.cssText = "position:fixed;pointer-events:none;border:2px solid #2563eb;background:rgba(37,99,235,0.12);border-radius:3px;box-sizing:border-box;";
+      box.style.left = r.left + "px";
+      box.style.top = r.top + "px";
+      box.style.width = r.width + "px";
+      box.style.height = r.height + "px";
+      const tag = document.createElement("span");
+      tag.setAttribute("data-ipab-overlay", "1");
+      tag.style.cssText = "position:absolute;top:-18px;left:-2px;background:#2563eb;color:#fff;font:600 10px/1.4 ui-monospace,Consolas,monospace;padding:0 5px;border-radius:3px;white-space:nowrap;";
+      tag.textContent = "#" + String(index + 1);
+      box.appendChild(tag);
+      host.appendChild(box);
+    });
+  }
+
+  function summarizeElement(el, id, kind, customText) {
+    const r = el.getBoundingClientRect();
+    const rawText = (customText !== undefined ? customText : (el.innerText || el.textContent || "")).replace(/\\s+/g, " ").trim();
+    const html = (el.outerHTML || "").replace(/data:[^"'\\s)]+/gi, "data:...").replace(/\\s+/g, " ").trim();
+    return {
+      id,
+      kind,
+      pagePath,
+      selector: buildSelector(el),
+      tag: el.tagName.toLowerCase().slice(0, 64),
+      text: rawText.slice(0, 400),
+      htmlExcerpt: html.slice(0, 1000),
+      rect: { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(Math.max(0, r.width)), height: Math.round(Math.max(0, r.height)) },
+    };
+  }
+
+  function syncPinnedToParent() {
+    renderPinned();
+    window.parent.postMessage({
+      type: "ipab-web-app:selections",
+      selections: pinned.map((item) => item.data),
+    }, "*");
+  }
+
+  function toggleElementSelection(el) {
+    const existingIdx = pinned.findIndex((item) => item.kind === "element" && item.el === el);
+    if (existingIdx >= 0) {
+      pinned.splice(existingIdx, 1);
+    } else {
+      const id = "sel-" + String(++selectionSeq);
+      pinned.push({ id, kind: "element", el, data: summarizeElement(el, id, "element") });
+    }
+    syncPinnedToParent();
+  }
+
+  function addTextSelection(el, text) {
+    const id = "sel-" + String(++selectionSeq);
+    pinned.push({ id, kind: "text", el, data: summarizeElement(el, id, "text", text) });
+    syncPinnedToParent();
+  }
+
+  function showContextMenu(x, y, targetEl) {
+    if (!contextMenu) {
+      contextMenu = document.createElement("div");
+      contextMenu.setAttribute("data-ipab-overlay", "1");
+      contextMenu.style.cssText = "position:fixed;z-index:2147483647;background:#0f172a;color:#f8fafc;border:1px solid #334155;border-radius:6px;padding:4px;min-width:170px;box-shadow:0 8px 24px rgba(0,0,0,0.32);font:13px/1.4 'Segoe UI',sans-serif;";
+      mountRoot().appendChild(contextMenu);
+    }
+    contextMenu.replaceChildren();
+    const isSelected = pinned.some((item) => item.kind === "element" && item.el === targetEl);
+    const items = [
+      {
+        label: isSelected ? "Remove block" : "Select block",
+        run: () => { toggleElementSelection(targetEl); },
+      },
+      {
+        label: selectMode ? "Stop Inspect" : "Inspect blocks",
+        run: () => {
+          setSelectMode(!selectMode);
+          window.parent.postMessage({ type: "ipab-web-app:select-mode", enabled: selectMode }, "*");
+        },
+      },
+    ];
+    if (pinned.length > 0) {
+      items.push({
+        label: "Clear all (" + String(pinned.length) + ")",
+        run: () => {
+          pinned.length = 0;
+          syncPinnedToParent();
+        },
+      });
+    }
+    for (const entry of items) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.setAttribute("data-ipab-overlay", "1");
+      btn.textContent = entry.label;
+      btn.style.cssText = "display:block;width:100%;text-align:left;background:transparent;color:inherit;border:0;border-radius:4px;padding:6px 10px;cursor:pointer;font:inherit;";
+      btn.addEventListener("mouseenter", () => { btn.style.background = "#1e293b"; });
+      btn.addEventListener("mouseleave", () => { btn.style.background = "transparent"; });
+      btn.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        hideMenu();
+        entry.run();
+      });
+      contextMenu.appendChild(btn);
+    }
+    contextMenu.style.display = "block";
+    contextMenu.style.left = Math.max(6, Math.min(window.innerWidth - 180, x)) + "px";
+    contextMenu.style.top = Math.max(6, Math.min(window.innerHeight - 120, y)) + "px";
+  }
+
+  function setSelectMode(enabled) {
+    selectMode = Boolean(enabled);
+    if (document.documentElement) document.documentElement.style.cursor = selectMode ? "crosshair" : "";
+    if (!selectMode) hideHover();
+  }
+
+  document.addEventListener("mousemove", (event) => {
+    if (!selectMode || !(event.target instanceof Element) || isOverlayNode(event.target)) return;
+    paintHover(event.target);
+  }, true);
+
+  document.addEventListener("click", (event) => {
+    if (!isOverlayNode(event.target)) hideMenu();
+    if (!selectMode || !(event.target instanceof Element) || isOverlayNode(event.target)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    toggleElementSelection(event.target);
+  }, true);
+
+  document.addEventListener("contextmenu", (event) => {
+    if (!(event.target instanceof Element) || isOverlayNode(event.target)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    paintHover(event.target);
+    showContextMenu(event.clientX, event.clientY, event.target);
+  }, true);
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      hideMenu();
+      if (selectMode) {
+        setSelectMode(false);
+        window.parent.postMessage({ type: "ipab-web-app:select-mode", enabled: false }, "*");
+      }
+    }
+  }, true);
+
+  document.addEventListener("mouseup", (event) => {
+    if (selectMode || event.button !== 0 || isOverlayNode(event.target)) return;
+    const sel = window.getSelection();
+    const text = sel ? sel.toString().replace(/\\s+/g, " ").trim() : "";
+    if (!text) return;
+    const anchor = sel && sel.anchorNode ? (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement) : null;
+    if (!(anchor instanceof Element) || isOverlayNode(anchor)) return;
+    addTextSelection(anchor, text);
+  });
+
+  window.addEventListener("scroll", () => {
+    hideMenu();
+    renderPinned();
+  }, true);
+  window.addEventListener("resize", renderPinned);
+  window.addEventListener("blur", () => {
+    hideMenu();
+    hideHover();
+  });
+  document.addEventListener("mouseleave", hideHover);
+  window.addEventListener("mouseout", (event) => {
+    if (!event.relatedTarget) hideHover();
+  });
+
+  window.addEventListener("message", (event) => {
+    if (event.source !== window.parent) return;
+    const msg = event.data;
+    if (!msg || typeof msg !== "object") return;
+    if (msg.type === "ipab-web-app:set-select-mode") {
+      setSelectMode(Boolean(msg.enabled));
+    } else if (msg.type === "ipab-web-app:hide-hover") {
+      hideHover();
+    } else if (msg.type === "ipab-web-app:remove-selection" && typeof msg.id === "string") {
+      const idx = pinned.findIndex((item) => item.id === msg.id);
+      if (idx >= 0) {
+        pinned.splice(idx, 1);
+        syncPinnedToParent();
+      }
+    } else if (msg.type === "ipab-web-app:clear-selection") {
+      pinned.length = 0;
+      hideHover();
+      hideMenu();
+      renderPinned();
+      window.getSelection()?.removeAllRanges();
     }
   });
 })();`;

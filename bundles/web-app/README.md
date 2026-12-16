@@ -93,6 +93,16 @@ is involved.
   assets and forwards relative HTML link clicks to the container for page
   navigation. External network requests, arbitrary URLs, and host IPAB APIs are
   not exposed to the author page.
+- **Draggable floating glyph toolbar & multi-block selection**: the page fills
+  the entire viewport while controls stay collapsed in a draggable floating
+  glyph button (reflecting normal vs. active Inspect state via icon/highlight
+  plus a selection count badge). Hovering expands glyph controls (**Inspect**,
+  **Clear**, **Reload**) and the numbered selection popover. Click **Inspect**
+  for DevTools-style box-model hover highlights and click-to-toggle numbered
+  blocks (`#1`, `#2`, ...), or right-click any element for the context menu
+  (**Select block** / **Remove block** / **Inspect blocks** / **Clear all**).
+  All selected blocks sync together to the Agent via MCP Apps
+  `scheduleModelContext`.
 - Supported assets: HTML/HTM, JS/MJS, CSS, JSON, TXT, SVG, PNG, JPEG, GIF, WebP,
   AVIF, ICO, WOFF/WOFF2, TTF/OTF, MP3/WAV/OGG and MP4/WebM. Control files and
   unknown suffixes are excluded.
