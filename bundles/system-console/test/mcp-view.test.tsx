@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import type * as ReactDomClient from "react-dom/client";
+import type * as McpAppView from "@ipab/mcp-apps-sdk/view";
 import {
   connectMcpAppView,
   type McpAppViewClient,
 } from "@ipab/mcp-apps-sdk/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createTestParentView } from "./mcp-view-fixture.js";
 
 const mountedRoots = vi.hoisted(() => new Set<{ unmount(): void }>());
 
@@ -37,12 +39,20 @@ vi.mock("@ipab/mcp-apps-sdk/view", () => ({
 }));
 
 describe("MCP Console viewport bootstrap (mock)", { tags: ["mock"] }, () => {
-  beforeEach(() => {
+  let parentView: McpAppViewClient;
+  let closeParentView: () => void;
+
+  beforeEach(async () => {
     vi.resetModules();
     vi.clearAllMocks();
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     document.body.innerHTML = '<div id="console"></div>';
     delete document.documentElement.dataset.theme;
+    const actual = await vi.importActual<typeof McpAppView>(
+      "@ipab/mcp-apps-sdk/view",
+    );
+    parentView = await createTestParentView(actual.connectMcpAppView);
+    closeParentView = parentView.close.bind(parentView);
   });
 
   afterEach(async () => {
@@ -58,6 +68,7 @@ describe("MCP Console viewport bootstrap (mock)", { tags: ["mock"] }, () => {
       });
     });
     document.body.replaceChildren();
+    closeParentView();
     vi.unstubAllGlobals();
   });
 
@@ -209,19 +220,12 @@ describe("MCP Console viewport bootstrap (mock)", { tags: ["mock"] }, () => {
     vi.mocked(connectMcpAppView).mockImplementation((opts) => {
       hostChangeCb = opts.onHostContextChanged;
       teardownCb = opts.onTeardown;
-      return Promise.resolve({
-        hostContext: { theme: "dark" },
-        hostCapabilities: {},
-        closed: false,
-        callTool,
-        readResource: vi.fn(),
-        close,
-        updateModelContext: vi.fn(),
-        scheduleModelContext: vi.fn(),
-        sendMessage: vi.fn(),
-        notifySizeChanged: vi.fn(),
-        startPolling: vi.fn(),
-      });
+      return Promise.resolve(
+        Object.assign(parentView, {
+          callTool,
+          close,
+        }),
+      );
     });
 
     await act(async () => {
@@ -275,19 +279,11 @@ describe("MCP Console viewport bootstrap (mock)", { tags: ["mock"] }, () => {
       teardownCb?.({});
     });
     await act(async () => {
-      resolveConnect({
-        hostContext: { theme: "light" },
-        hostCapabilities: {},
-        closed: false,
-        callTool: vi.fn(),
-        readResource: vi.fn(),
-        close: lateClose,
-        updateModelContext: vi.fn(),
-        scheduleModelContext: vi.fn(),
-        sendMessage: vi.fn(),
-        notifySizeChanged: vi.fn(),
-        startPolling: vi.fn(),
-      });
+      resolveConnect(
+        Object.assign(parentView, {
+          close: lateClose,
+        }),
+      );
       await Promise.resolve();
     });
     expect(lateClose).toHaveBeenCalledTimes(1);
@@ -311,19 +307,12 @@ describe("MCP Console viewport bootstrap (mock)", { tags: ["mock"] }, () => {
       );
       vi.mocked(connectMcpAppView).mockImplementationOnce((options) => {
         teardown = options.onTeardown;
-        return Promise.resolve({
-          hostContext: {},
-          hostCapabilities: {},
-          closed: false,
-          callTool,
-          readResource: vi.fn(),
-          close,
-          updateModelContext: vi.fn(),
-          scheduleModelContext: vi.fn(),
-          sendMessage: vi.fn(),
-          notifySizeChanged: vi.fn(),
-          startPolling: vi.fn(),
-        });
+        return Promise.resolve(
+          Object.assign(parentView, {
+            callTool,
+            close,
+          }),
+        );
       });
       await act(async () => {
         await import("../src/web/mcp-view.js");

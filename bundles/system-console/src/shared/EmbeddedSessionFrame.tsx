@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   AlertTriangle,
   Check,
@@ -24,6 +32,7 @@ import {
   type EmbeddedSessionFrameState,
   type EmbeddedSessionHostBridge,
   type EmbeddedSessionReadyEvent,
+  type McpAppViewClient,
 } from "@ipab/mcp-apps-sdk/view";
 import { copyTextWithFallback } from "./clipboard.js";
 import {
@@ -31,6 +40,9 @@ import {
   shortCid,
   type ConsoleEmbedClientPort,
 } from "./model.js";
+
+export const EmbeddedSessionParentViewContext =
+  createContext<McpAppViewClient | null>(null);
 
 const KNOWN_EMBED_ERROR_CODES = new Set<EmbedErrorCode>([
   "EMBED_FORBIDDEN",
@@ -176,6 +188,7 @@ export function EmbeddedSessionFrame({
   onViewLogs,
   testId = "embedded-session-frame",
 }: EmbeddedSessionFrameProps) {
+  const parentView = useContext(EmbeddedSessionParentViewContext);
   const requestKey = useMemo(() => buildRequestKey(request), [request]);
   const [retryCount, setRetryCount] = useState(0);
   const [fullscreen, setFullscreen] = useState(false);
@@ -377,9 +390,13 @@ export function EmbeddedSessionFrame({
 
     const iframe = iframeRef.current;
     if (!iframe) return;
+    if (!parentView) {
+      throw new Error("Embedded MCP sessions require the Console parent view");
+    }
 
     const bridge = createEmbeddedSessionHostBridge({
       handle,
+      parentView,
       iframe,
       container: containerRef.current,
       generation,
@@ -435,7 +452,7 @@ export function EmbeddedSessionFrame({
         bridgeRef.current = null;
       }
     };
-  }, [opened, client]);
+  }, [opened, client, parentView]);
 
   // Propagate live theme / displayMode / sizing updates immediately to child App
   useEffect(() => {

@@ -1,6 +1,7 @@
 import { encodeSchema } from "@ipab/bundle/data";
 import {
   createOpenSession,
+  defineEditor,
   runEditor,
   type OpenHostContext,
 } from "@ipab/open-sdk";
@@ -18,6 +19,7 @@ import {
   NOTE_EDITOR_ASSET_PATH,
   NOTE_EDITOR_VIEW_URI,
   noteEditor,
+  readEntryQuery,
 } from "../src/app.js";
 import { cid, fixture, sessionFixture } from "./fixtures.js";
 
@@ -212,6 +214,74 @@ async function createMockHostContext(version = 1) {
 }
 
 describe("single-track Note MCP Editor interface", { tags: ["mock"] }, () => {
+  it("keeps edits, fast queries, and saves responsive while a note query is pending", async () => {
+    const source = await sessionFixture();
+    await source.session.abort();
+    let start!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => {
+      start = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const editor = defineEditor({
+      ...noteEditor,
+      queries: {
+        ...noteEditor.queries,
+        slow_read: {
+          ...readEntryQuery,
+          async execute(model, input, ctx) {
+            start();
+            await gate;
+            return readEntryQuery.execute(model, input, ctx);
+          },
+        },
+      },
+    });
+    const session = await createOpenSession({
+      editor,
+      bundleCid: cid,
+      storage: source.storage,
+    });
+    const initial = session.state().model;
+    const server = createEditorMcpServer(editor, session);
+    const client = new Client({ name: "note-concurrency", version: "1" });
+    const [left, right] = InMemoryTransport.createLinkedPair();
+    try {
+      await server.connect(right);
+      await client.connect(left);
+      const pending = client.callTool({ name: "slow_read", arguments: {} });
+      await started;
+
+      const edited = { title: "Concurrent edit", text: "Saved during a query" };
+      const updating = client.callTool({
+        name: "update_note",
+        arguments: edited,
+      });
+      await vi.waitFor(() => {
+        expect(session.state().model).toEqual(edited);
+      });
+      expect(await updating).toEqual({ content: [] });
+      expect(
+        (await client.callTool({ name: "read_entry", arguments: {} }))
+          .structuredContent,
+      ).toEqual(edited);
+      expect(
+        (await client.callTool({ name: "save", arguments: {} })).isError,
+      ).toBe(false);
+      expect(source.saves).toHaveLength(1);
+
+      release();
+      expect((await pending).structuredContent).toEqual(initial);
+    } finally {
+      release();
+      await client.close();
+      await server.close();
+      await session.abort();
+    }
+  });
+
   it.each([1, 2])(
     "validates inputs, exposes view resource, and preserves original v%s format on save + close",
     async (version) => {

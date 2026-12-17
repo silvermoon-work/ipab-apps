@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot as createReactRoot } from "react-dom/client";
 import type { IpabChannel, JsonRpcMessage } from "@ipab/app-sdk";
 import {
   createIpabChannelTransport,
@@ -17,6 +17,7 @@ import {
   type EmbedSessionOpenRequest,
   type EmbedSessionSnapshot,
 } from "@ipab/mcp-apps-sdk";
+import type { McpAppViewClient } from "@ipab/mcp-apps-sdk/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createConsoleService,
@@ -24,7 +25,10 @@ import {
 } from "../src/server/app.js";
 import type { SystemConsoleHostPort } from "../src/server/host.js";
 import { ConsoleApp } from "../src/shared/ConsoleApp.js";
-import { EmbeddedSessionFrame } from "../src/shared/EmbeddedSessionFrame.js";
+import {
+  EmbeddedSessionFrame,
+  EmbeddedSessionParentViewContext,
+} from "../src/shared/EmbeddedSessionFrame.js";
 import { FileInspector } from "../src/shared/FileInspector.js";
 import {
   ConsoleToolError,
@@ -37,6 +41,39 @@ import {
   type SwarmsResponse,
 } from "../src/shared/model.js";
 import { createMcpConsoleClient } from "../src/web/mcp-view.js";
+import { createTestParentView } from "./mcp-view-fixture.js";
+
+let parentView: McpAppViewClient;
+let parentMessages: unknown[];
+
+beforeEach(async () => {
+  parentMessages = [];
+  parentView = await createTestParentView(undefined, (message) => {
+    parentMessages.push(message);
+  });
+});
+
+afterEach(() => {
+  parentView.close();
+});
+
+function createRoot(container: Element) {
+  const root = createReactRoot(container);
+  return {
+    render(node: Parameters<typeof root.render>[0]) {
+      root.render(
+        createElement(
+          EmbeddedSessionParentViewContext.Provider,
+          { value: parentView },
+          node,
+        ),
+      );
+    },
+    unmount() {
+      root.unmount();
+    },
+  };
+}
 
 async function flush(ticks = 6): Promise<void> {
   for (let i = 0; i < ticks; i++) {
@@ -1226,6 +1263,40 @@ describe(
               (m as { id?: number }).id === 1,
           ),
         ).toBe(true);
+        expect(postedMessages).toContainEqual(
+          expect.objectContaining({
+            id: 1,
+            result: expect.objectContaining({
+              hostContext: expect.objectContaining({
+                theme: "light",
+              }) as unknown,
+            }) as unknown,
+          }),
+        );
+
+        const content = [{ type: "text", text: "Selected child note" }];
+        await act(async () => {
+          window.dispatchEvent(
+            new MessageEvent("message", {
+              source: fakeChildWindow as unknown as Window,
+              data: {
+                jsonrpc: "2.0",
+                id: 2,
+                method: "ui/update-model-context",
+                params: { content },
+              },
+            }),
+          );
+          await flush();
+        });
+        await vi.waitFor(() => {
+          expect(parentMessages).toContainEqual(
+            expect.objectContaining({
+              method: "ui/update-model-context",
+              params: { content },
+            }),
+          );
+        });
 
         // Toggle fullscreen -> pushes displayMode: "fullscreen"
         const fsBtn = [...drawer.querySelectorAll("button")].find((b) =>
@@ -1244,8 +1315,7 @@ describe(
             };
             return (
               rec.method === "ui/notifications/host-context-changed" &&
-              rec.params?.displayMode === "fullscreen" &&
-              rec.params.theme === "light"
+              rec.params?.displayMode === "fullscreen"
             );
           }),
         ).toBe(true);

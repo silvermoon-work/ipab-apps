@@ -159,6 +159,7 @@ function fakeViewerRuntime(
       };
     },
     scheduleModelContext: vi.fn().mockResolvedValue(undefined),
+    createEmbeddedSessionHostBridge: vi.fn(),
     query: vi.fn(),
     close: vi.fn().mockResolvedValue(undefined),
   };

@@ -110,7 +110,11 @@ describe("dual exact Note codecs", { tags: ["unit"] }, () => {
   });
   it("exposes pure queries and operators with strict input validation", async () => {
     const initial = { title: "Before", text: "One" };
-    const queryContext = { sessionId: null, revision: 0 };
+    const queryContext = {
+      sessionId: null,
+      revision: 0,
+      signal: new AbortController().signal,
+    };
     expect(await readEntryQuery.execute(initial, {}, queryContext)).toEqual({
       content: [],
       structuredContent: initial,

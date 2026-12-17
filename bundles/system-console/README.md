@@ -12,6 +12,8 @@ Diagnostics.
   `session_exec({ app: "builtin://console", openBrowser: false })`.
 - **Dual UI**: renders native MCP Apps UI inside Daemon `ui://ipab/session-host`
   and serves an independent loopback Web UI, sharing one typed query/close core.
+- **Embedded context**: embedded MCP sessions share the Console's live parent
+  view connection so child model context reaches the outer host.
 - **Initial Swarm**: uses the configured CLI default, or `local` without a
   notice when no default is set. Invalid configured defaults still require
   selection.

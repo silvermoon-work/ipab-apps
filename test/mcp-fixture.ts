@@ -164,7 +164,7 @@ export async function mcpFixture(cli: string) {
       async command(args: string[]): Promise<unknown> {
         const result = await promisify(execFile)(
           process.execPath,
-          [cli, "--state-dir", stateDir, "--json", ...args],
+          [cli, "--state-dir", stateDir, ...args, "--json"],
           { env, timeout: 30_000 },
         );
         return JSON.parse(result.stdout) as unknown;

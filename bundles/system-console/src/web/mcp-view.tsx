@@ -10,6 +10,7 @@ import {
   type McpAppViewClient,
 } from "@ipab/mcp-apps-sdk/view";
 import { ConsoleApp } from "../shared/ConsoleApp.js";
+import { EmbeddedSessionParentViewContext } from "../shared/EmbeddedSessionFrame.js";
 import {
   ConsoleToolError,
   type CloseOperationResponse,
@@ -210,6 +211,7 @@ export function createMcpConsoleClient(
 
 export function McpConsoleRoot() {
   const [client, setClient] = useState<ConsoleClientPort>();
+  const [parentView, setParentView] = useState<McpAppViewClient | null>(null);
   const [theme, setTheme] = useState<EmbedTheme>("system");
   const [bootstrap, setBootstrap] = useState<InitialConsoleBootstrap>({
     config: {
@@ -259,6 +261,7 @@ export function McpConsoleRoot() {
           overview: initialOverview,
           error: null,
         }));
+        setParentView(viewClient);
         setClient(port);
       })
       .catch((cause: unknown) => {
@@ -274,11 +277,15 @@ export function McpConsoleRoot() {
     };
   }, []);
 
-  return createElement(ConsoleApp, {
-    initial: bootstrap,
-    theme,
-    ...(client ? { client } : {}),
-  });
+  return createElement(
+    EmbeddedSessionParentViewContext.Provider,
+    { value: parentView },
+    createElement(ConsoleApp, {
+      initial: bootstrap,
+      theme,
+      ...(client ? { client } : {}),
+    }),
+  );
 }
 
 if (typeof document !== "undefined") {
