@@ -123,9 +123,11 @@ publication is involved.
   `ipab.mcp` frame budget). Oversized inlined content is rejected rather than
   truncated.
 - Read-only queries are `show_web_app` and `read_descriptor`. The SDK provides
-  `load_bundle`, `set_citations`, `session_state`, `close` and
-  `session_suspend`; there are no write operators or save codec. Closing submits
-  the currently confirmed Content CID without modifying the Bundle.
+  `load_bundle`, `set_citations`, `get_view_state`, `set_view_state` (syncing
+  the active `currentPage` HTML path without dirtying the Bundle),
+  `session_state`, `close` and `session_suspend`; there are no write operators
+  or save codec. Closing submits the currently confirmed Content CID without
+  modifying the Bundle.
 
 The page can run browser JavaScript, but this is not a general-purpose secure
 code execution service: only open content you intend to run. Content never

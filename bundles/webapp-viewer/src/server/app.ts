@@ -6,7 +6,11 @@ import {
 } from "@ipab/viewer-sdk";
 import { z } from "zod";
 import webAppSchema from "../../content/.bundle-type.json" with { type: "json" };
-import { webAppModelSchema, type WebAppModel } from "../shared/model.js";
+import {
+  webAppModelSchema,
+  webAppViewStateSchema,
+  type WebAppModel,
+} from "../shared/model.js";
 import { loadWebApp } from "./load.js";
 
 export { supportedTypes } from "@ipab/viewer-sdk";
@@ -101,4 +105,12 @@ export const webAppViewer = defineViewer<WebAppModel>({
       entry: VIEW_ASSET,
     },
   ],
+  viewState: {
+    schema: webAppViewStateSchema,
+    initial: (model: Readonly<WebAppModel>) => ({
+      currentPage: model.descriptor.entry,
+    }),
+    description:
+      "Active HTML page path displayed in the isolated Web App viewer.",
+  },
 });

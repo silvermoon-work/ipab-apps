@@ -319,3 +319,122 @@ export function isTemplateBundleViewData(
     record.definition !== null
   );
 }
+
+export type TemplateViewMode = "rendered" | "source" | "split";
+export type TemplateShellKind = "powershell" | "posix";
+
+export interface TemplateViewState {
+  readonly inputs: Readonly<Record<string, string>>;
+  readonly selectedPath: string;
+  readonly viewMode: TemplateViewMode;
+  readonly shell: TemplateShellKind;
+  readonly targetDir: string;
+}
+
+export function initialTemplateViewState(
+  data: TemplateBundleViewData,
+): TemplateViewState {
+  return {
+    inputs: initialParameterInputs(data.definition),
+    selectedPath: data.files[0]?.outputPath ?? "",
+    viewMode: "rendered",
+    shell: "powershell",
+    targetDir: "",
+  };
+}
+
+export function isTemplateViewState(
+  value: unknown,
+): value is TemplateViewState {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record.selectedPath !== "string" ||
+    (record.viewMode !== "rendered" &&
+      record.viewMode !== "source" &&
+      record.viewMode !== "split") ||
+    (record.shell !== "powershell" && record.shell !== "posix") ||
+    typeof record.targetDir !== "string" ||
+    !record.inputs ||
+    typeof record.inputs !== "object" ||
+    Array.isArray(record.inputs)
+  ) {
+    return false;
+  }
+  return Object.values(record.inputs as Record<string, unknown>).every(
+    (entry) => typeof entry === "string",
+  );
+}
+
+export function areTemplateViewStatesEqual(
+  left: TemplateViewState,
+  right: TemplateViewState,
+): boolean {
+  if (
+    left.selectedPath !== right.selectedPath ||
+    left.viewMode !== right.viewMode ||
+    left.shell !== right.shell ||
+    left.targetDir !== right.targetDir
+  ) {
+    return false;
+  }
+  const leftKeys = Object.keys(left.inputs);
+  const rightKeys = Object.keys(right.inputs);
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every(
+    (key) =>
+      Object.hasOwn(right.inputs, key) &&
+      left.inputs[key] === right.inputs[key],
+  );
+}
+
+export function ancestorDirectories(path: string): string[] {
+  const parts = path.split("/").filter(Boolean);
+  const ancestors: string[] = [];
+  for (let index = 0; index < parts.length - 1; index += 1) {
+    ancestors.push(parts.slice(0, index + 1).join("/"));
+  }
+  return ancestors;
+}
+
+export function isValidTemplateLocator(
+  data: TemplateBundleViewData,
+  locator: string,
+): boolean {
+  if (locator === "template:overview" || locator === "template:metadata") {
+    return true;
+  }
+  const colon = locator.indexOf(":");
+  if (colon <= 0) return false;
+  const kind = locator.slice(0, colon);
+  const target = locator.slice(colon + 1);
+  if (!target) return false;
+  switch (kind) {
+    case "parameter":
+      return Object.hasOwn(data.definition.parameters, target);
+    case "directory":
+      return data.files.some((file) =>
+        file.outputPath.startsWith(`${target}/`),
+      );
+    case "file":
+    case "preview":
+      return data.files.some((file) => file.outputPath === target);
+    case "source":
+      return data.files.some(
+        (file) =>
+          file.outputPath === target &&
+          file.isLiquid &&
+          !file.truncated &&
+          file.encoding === "utf8",
+      );
+    case "rendered":
+      return data.files.some(
+        (file) =>
+          file.outputPath === target &&
+          !file.truncated &&
+          file.encoding === "utf8",
+      );
+    default:
+      return false;
+  }
+}

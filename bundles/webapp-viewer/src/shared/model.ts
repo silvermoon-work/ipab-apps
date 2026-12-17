@@ -85,6 +85,14 @@ export const webAppModelSchema = z
 
 export type WebAppModel = z.infer<typeof webAppModelSchema>;
 
+export const webAppViewStateSchema = z
+  .object({
+    currentPage: z.string().min(1).max(1024),
+  })
+  .strict();
+
+export type WebAppViewState = z.infer<typeof webAppViewStateSchema>;
+
 export const webAppSelectionSchema = z
   .object({
     id: z.string().min(1).max(64),

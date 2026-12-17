@@ -1,5 +1,6 @@
 import { createElement, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
 import {
   bootViewer,
   mountViewerSelection,
@@ -10,8 +11,12 @@ import {
   type ViewerSelectionController,
 } from "@ipab/viewer-sdk/view";
 import {
+  areTemplateViewStatesEqual,
   isTemplateBundleViewData,
+  isTemplateViewState,
+  isValidTemplateLocator,
   type TemplateBundleViewData,
+  type TemplateViewState,
 } from "../shared/model.js";
 import { viewer } from "../shared/viewer.js";
 
@@ -44,13 +49,22 @@ export interface McpTemplateAppProps {
 export function McpTemplateApp({ runtime }: McpTemplateAppProps) {
   const selectionRoot = useRef<HTMLDivElement>(null);
   const selection = useRef<ViewerSelectionController | null>(null);
+  const focusTargetRef = useRef<((locator: string) => void) | null>(null);
   const [meta, setMeta] = useState(runtime.current.meta);
   const syncDom = useCallback(() => selection.current?.syncDom(), []);
+  const registerFocusTarget = useCallback(
+    (handler: ((locator: string) => void) | null) => {
+      focusTargetRef.current = handler;
+    },
+    [],
+  );
   const [data, setData] = useState<TemplateBundleViewData | null>(() =>
     isTemplateBundleViewData(runtime.current.model)
       ? runtime.current.model
       : null,
   );
+  const dataRef = useRef<TemplateBundleViewData | null>(data);
+  dataRef.current = data;
   const [error, setError] = useState<string>(() =>
     isTemplateBundleViewData(runtime.current.model)
       ? ""
@@ -58,6 +72,21 @@ export function McpTemplateApp({ runtime }: McpTemplateAppProps) {
   );
   const [theme, setTheme] = useState<string>(() =>
     resolveTheme(runtime.hostContext, "light"),
+  );
+
+  const viewState = isTemplateViewState(meta.viewState) ? meta.viewState : null;
+  const handleViewStateChange = useCallback(
+    (next: TemplateViewState) => {
+      const current = runtime.current.meta.viewState;
+      if (
+        isTemplateViewState(current) &&
+        areTemplateViewStatesEqual(current, next)
+      ) {
+        return;
+      }
+      void runtime.setViewState(next).catch(() => {});
+    },
+    [runtime],
   );
 
   useEffect(() => {
@@ -84,7 +113,32 @@ export function McpTemplateApp({ runtime }: McpTemplateAppProps) {
     const root = selectionRoot.current;
     if (!root) return;
     const controller = mountViewerSelection(runtime, {
-      strategy: { type: "dom", root },
+      strategy: {
+        type: "dom",
+        root,
+        onFocusTarget(locator) {
+          const alreadyMounted = Array.from(
+            root.querySelectorAll("[data-ipab-target]"),
+          ).some(
+            (element) => element.getAttribute("data-ipab-target") === locator,
+          );
+          if (alreadyMounted) return;
+          // Yield past any enclosing effect/render stack before synchronously committing DOM changes.
+          return Promise.resolve().then(() => {
+            const handler = focusTargetRef.current;
+            if (!handler) return;
+            flushSync(() => {
+              handler(locator);
+            });
+          });
+        },
+        isTargetValid(locator) {
+          const currentData = dataRef.current;
+          return currentData
+            ? isValidTemplateLocator(currentData, locator)
+            : false;
+        },
+      },
       position: "bottom-right",
       zIndex: { overlay: 20, dock: 30 },
       document: root.ownerDocument,
@@ -127,6 +181,9 @@ export function McpTemplateApp({ runtime }: McpTemplateAppProps) {
             key: meta.bundle.cid,
             data,
             onDomChange: syncDom,
+            viewState,
+            onViewStateChange: handleViewStateChange,
+            onRegisterFocusTarget: registerFocusTarget,
           })
         : !error && (
             <p className="tv-empty" role="status">

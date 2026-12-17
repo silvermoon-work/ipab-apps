@@ -148,6 +148,22 @@ function fakeViewerRuntime(
   const scheduleModelContext = vi
     .fn<ViewerRuntime<TemplateBundleViewData>["scheduleModelContext"]>()
     .mockResolvedValue(undefined);
+  const setViewState = vi
+    .fn<ViewerRuntime<TemplateBundleViewData>["setViewState"]>()
+    .mockImplementation((nextViewState) => {
+      state = {
+        ...state,
+        meta: {
+          ...state.meta,
+          viewState: nextViewState,
+          viewStateSeq: (state.meta.viewStateSeq ?? 0) + 1,
+        },
+      };
+      for (const listener of [...stateListeners]) {
+        listener(state);
+      }
+      return Promise.resolve(state);
+    });
 
   const runtime: ViewerRuntime<TemplateBundleViewData> = {
     get current() {
@@ -172,12 +188,14 @@ function fakeViewerRuntime(
     sendMessage: vi.fn().mockResolvedValue(undefined),
     createEmbeddedSessionHostBridge: vi.fn(),
     query: vi.fn(),
+    setViewState,
     close: vi.fn().mockResolvedValue(undefined),
   };
 
   return {
     runtime,
     scheduleModelContext,
+    setViewState,
     emitState(nextModel: unknown, meta: Partial<ViewerSessionMeta> = {}) {
       state = {
         ...state,
@@ -368,8 +386,23 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
       ],
     });
     expect(harness.runtime.current.meta.dirty).toBe(false);
+    // In 0.2.0, switching to Source preserves valid unmounted rendered:* citations for later Locate.
     act(() => {
       findButton("Source").click();
+    });
+    expect(
+      harness.scheduleModelContext.mock.lastCall?.[0]?.structuredContent,
+    ).toMatchObject({
+      citations: [{ locator: "rendered:package.json" }],
+    });
+    // Removing package.json from the template prunes rendered:package.json via isTargetValid.
+    act(() => {
+      harness.emitState({
+        ...fixture,
+        files: fixture.files.filter(
+          (file) => file.outputPath !== "package.json",
+        ),
+      });
     });
     expect(harness.scheduleModelContext.mock.lastCall?.[0]).toBeNull();
   });
@@ -569,6 +602,110 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
     expect(
       container.querySelector("[data-theme]")?.getAttribute("data-theme"),
     ).toBe("dark");
+  });
+
+  it("synchronizes viewState bidirectionally and reveals hidden citation targets on focus", async () => {
+    const nestedFixture: TemplateBundleViewData = {
+      ...fixture,
+      files: [
+        ...fixture.files,
+        {
+          sourcePath: "project/src/app/index.ts.liquid",
+          outputPath: "src/app/index.ts",
+          isLiquid: true,
+          encoding: "utf8",
+          content: "export const appName = {{ name | json }};\n",
+          sizeBytes: 42,
+          truncated: false,
+        },
+      ],
+    };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const harness = fakeViewerRuntime(nestedFixture);
+
+    await act(async () => {
+      disposeView = mountTemplateView(container, harness.runtime) || undefined;
+      await Promise.resolve();
+    });
+
+    // User switches file and viewMode -> synced via runtime.setViewState without dirtying document.
+    await act(async () => {
+      findButton("Source").click();
+      await Promise.resolve();
+    });
+    expect(harness.setViewState).toHaveBeenCalledWith(
+      expect.objectContaining({
+        selectedPath: "package.json",
+        viewMode: "source",
+      }),
+    );
+
+    // Agent updates viewState -> UI adopts inputs, selectedPath, and viewMode without re-emitting.
+    harness.setViewState.mockClear();
+    await act(async () => {
+      harness.emitState(nestedFixture, {
+        viewStateSeq: 2,
+        viewState: {
+          inputs: {
+            name: "agent-app",
+            description: "from-agent",
+            enabled: "true",
+            meta: '{"a":1}',
+          },
+          selectedPath: "README.md",
+          viewMode: "rendered",
+          shell: "posix",
+          targetDir: "./generated",
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(container.querySelector(".tv-preview-path")?.textContent).toBe(
+      "README.md",
+    );
+    expect(
+      (container.querySelector("#param-name") as HTMLInputElement).value,
+    ).toBe("agent-app");
+    expect(harness.setViewState).not.toHaveBeenCalled();
+
+    // Collapse the "src" directory so nested file targets are unmounted from DOM.
+    const srcDirButton = container.querySelector<HTMLButtonElement>(
+      '[data-ipab-target="directory:src"]',
+    )!;
+    await act(async () => {
+      srcDirButton.click();
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector('[data-ipab-target="file:src/app/index.ts"]'),
+    ).toBeNull();
+
+    // Agent focuses a source citation inside the collapsed directory -> onFocusTarget expands dirs, selects file, and switches to source mode.
+    await act(async () => {
+      harness.emitState(nestedFixture, {
+        citations: {
+          seq: 1,
+          citations: [
+            { locator: "source:src/app/index.ts", ref: 1 },
+            { locator: "file:missing/removed.ts", ref: 2 },
+          ],
+          focus: "source:src/app/index.ts",
+          scroll: false,
+        },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector('[data-ipab-target="file:src/app/index.ts"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-ipab-target="source:src/app/index.ts"]'),
+    ).not.toBeNull();
+    expect(container.querySelector(".tv-preview-path")?.textContent).toBe(
+      "src/app/index.ts",
+    );
   });
 
   it("hydrates SSR output cleanly and live-renders parameter changes", async () => {

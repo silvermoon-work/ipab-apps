@@ -1,13 +1,17 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { buildRenderCommand, type ShellKind } from "./cli-command.js";
 import { buildFileTree, type FileTreeNode } from "./file-tree.js";
 import {
+  ancestorDirectories,
+  areTemplateViewStatesEqual,
   hasParameterDefault,
   initialParameterInputs,
   orderedParameterNames,
   resolveParameterValues,
   type TemplateBundleViewData,
   type TemplateParameter,
+  type TemplateViewMode,
+  type TemplateViewState,
 } from "./model.js";
 import {
   renderedFileBytes,
@@ -16,7 +20,30 @@ import {
 } from "./render.js";
 import { buildZipArchive } from "./zip.js";
 
-type ViewMode = "rendered" | "source" | "split";
+function normalizeInputs(
+  definition: TemplateBundleViewData["definition"],
+  incoming?: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const defaults = initialParameterInputs(definition);
+  if (!incoming) return defaults;
+  const next: Record<string, string> = {};
+  for (const name of orderedParameterNames(definition)) {
+    next[name] = Object.hasOwn(incoming, name)
+      ? incoming[name]!
+      : defaults[name]!;
+  }
+  return next;
+}
+
+function resolveSelectedPath(
+  files: TemplateBundleViewData["files"],
+  requested?: string,
+): string {
+  if (requested && files.some((file) => file.outputPath === requested)) {
+    return requested;
+  }
+  return files[0]?.outputPath ?? "";
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -60,9 +87,15 @@ async function copyText(text: string): Promise<boolean> {
 export function TemplateViewer({
   data,
   onDomChange,
+  viewState,
+  onViewStateChange,
+  onRegisterFocusTarget,
 }: {
   data: TemplateBundleViewData;
   onDomChange?: () => void;
+  viewState?: TemplateViewState | null;
+  onViewStateChange?: (next: TemplateViewState) => void;
+  onRegisterFocusTarget?: (handler: ((locator: string) => void) | null) => void;
 }) {
   useEffect(() => {
     onDomChange?.();
@@ -72,33 +105,148 @@ export function TemplateViewer({
     [data.definition],
   );
   const [inputs, setInputs] = useState<Record<string, string>>(() =>
-    initialParameterInputs(data.definition),
+    normalizeInputs(data.definition, viewState?.inputs),
   );
-  const [selectedPath, setSelectedPath] = useState<string>(
-    () => data.files[0]?.outputPath ?? "",
+  const [selectedPath, setSelectedPath] = useState<string>(() =>
+    resolveSelectedPath(data.files, viewState?.selectedPath),
   );
   const [collapsedDirs, setCollapsedDirs] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const [viewMode, setViewMode] = useState<ViewMode>("rendered");
-  const [shell, setShell] = useState<ShellKind>("powershell");
-  const [targetDir, setTargetDir] = useState("");
+  const [viewMode, setViewMode] = useState<TemplateViewMode>(
+    () => viewState?.viewMode ?? "rendered",
+  );
+  const [shell, setShell] = useState<ShellKind>(
+    () => viewState?.shell ?? "powershell",
+  );
+  const [targetDir, setTargetDir] = useState(() => viewState?.targetDir ?? "");
   const [commandStatus, setCommandStatus] = useState<string>("");
   const [fileStatus, setFileStatus] = useState<string>("");
   const [exportStatus, setExportStatus] = useState<string>("");
 
+  const viewStateRef = useRef<TemplateViewState>({
+    inputs,
+    selectedPath,
+    viewMode,
+    shell,
+    targetDir,
+  });
+  viewStateRef.current = {
+    inputs,
+    selectedPath,
+    viewMode,
+    shell,
+    targetDir,
+  };
+
+  const onViewStateChangeRef = useRef(onViewStateChange);
+  onViewStateChangeRef.current = onViewStateChange;
+
+  function emitViewState(patch: Partial<TemplateViewState>) {
+    const next: TemplateViewState = {
+      ...viewStateRef.current,
+      ...patch,
+    };
+    viewStateRef.current = next;
+    onViewStateChangeRef.current?.(next);
+  }
+
+  // Adopt incoming external viewState updates (e.g. from Agent set_view_state) without feedback loops.
+  useEffect(() => {
+    if (!viewState) return;
+    const normalized: TemplateViewState = {
+      inputs: normalizeInputs(data.definition, viewState.inputs),
+      selectedPath: resolveSelectedPath(data.files, viewState.selectedPath),
+      viewMode: viewState.viewMode,
+      shell: viewState.shell,
+      targetDir: viewState.targetDir,
+    };
+    if (areTemplateViewStatesEqual(viewStateRef.current, normalized)) {
+      return;
+    }
+    viewStateRef.current = normalized;
+    setInputs({ ...normalized.inputs });
+    setSelectedPath(normalized.selectedPath);
+    setViewMode(normalized.viewMode);
+    setShell(normalized.shell);
+    setTargetDir(normalized.targetDir);
+  }, [data.definition, data.files, viewState]);
+
+  // Register pre-focus navigation handler for collapsed directories, unselected files, and source/rendered views.
+  useEffect(() => {
+    if (!onRegisterFocusTarget) return;
+    const expandAncestors = (targetPath: string) => {
+      const ancestors = ancestorDirectories(targetPath);
+      if (ancestors.length === 0) return;
+      setCollapsedDirs((previous) => {
+        let changed = false;
+        for (const dir of ancestors) {
+          if (previous.has(dir)) {
+            changed = true;
+            break;
+          }
+        }
+        if (!changed) return previous;
+        const next = new Set(previous);
+        for (const dir of ancestors) next.delete(dir);
+        return next;
+      });
+    };
+
+    const handleFocusTarget = (locator: string) => {
+      const colon = locator.indexOf(":");
+      if (colon <= 0) return;
+      const kind = locator.slice(0, colon);
+      const target = locator.slice(colon + 1);
+      if (!target) return;
+
+      if (kind === "directory" || kind === "file") {
+        expandAncestors(target);
+        return;
+      }
+
+      if (kind === "preview" || kind === "source" || kind === "rendered") {
+        const file = data.files.find((entry) => entry.outputPath === target);
+        if (!file) return;
+        expandAncestors(target);
+        const current = viewStateRef.current;
+        let nextViewMode = current.viewMode;
+        if (kind === "source" && file.isLiquid && nextViewMode === "rendered") {
+          nextViewMode = "source";
+        } else if (
+          kind === "rendered" &&
+          file.isLiquid &&
+          nextViewMode === "source"
+        ) {
+          nextViewMode = "rendered";
+        }
+        const pathChanged = current.selectedPath !== target;
+        const modeChanged = current.viewMode !== nextViewMode;
+        if (pathChanged) {
+          setSelectedPath(target);
+          setFileStatus("");
+        }
+        if (modeChanged) {
+          setViewMode(nextViewMode);
+        }
+        if (pathChanged || modeChanged) {
+          emitViewState({
+            selectedPath: target,
+            viewMode: nextViewMode,
+          });
+        }
+      }
+    };
+
+    onRegisterFocusTarget(handleFocusTarget);
+    return () => {
+      onRegisterFocusTarget(null);
+    };
+  }, [data.files, onRegisterFocusTarget]);
+
   // Preserve user edits across folder-watch reloads while adopting added/removed parameters.
   useEffect(() => {
-    setInputs((previous) => {
-      const defaults = initialParameterInputs(data.definition);
-      const next: Record<string, string> = {};
-      for (const name of orderedParameterNames(data.definition)) {
-        next[name] = Object.hasOwn(previous, name)
-          ? previous[name]!
-          : defaults[name]!;
-      }
-      return next;
-    });
+    setInputs((previous) => normalizeInputs(data.definition, previous));
   }, [data.definition]);
 
   useEffect(() => {
@@ -148,8 +296,10 @@ export function TemplateViewer({
     renderedFiles.length > 0;
 
   function updateInput(name: string, value: string) {
-    setInputs((prev) => ({ ...prev, [name]: value }));
+    const nextInputs = { ...viewStateRef.current.inputs, [name]: value };
+    setInputs(nextInputs);
     setExportStatus("");
+    emitViewState({ inputs: nextInputs });
   }
 
   function toggleDir(dirPath: string) {
@@ -231,6 +381,7 @@ export function TemplateViewer({
                 onClick={() => {
                   setSelectedPath(entry.file.outputPath);
                   setFileStatus("");
+                  emitViewState({ selectedPath: entry.file.outputPath });
                 }}
               >
                 <span className="tv-file-path">{node.name}</span>
@@ -254,9 +405,11 @@ export function TemplateViewer({
   }
 
   function resetInputs() {
-    setInputs(initialParameterInputs(data.definition));
+    const nextInputs = initialParameterInputs(data.definition);
+    setInputs(nextInputs);
     setTargetDir("");
     setExportStatus("");
+    emitViewState({ inputs: nextInputs, targetDir: "" });
   }
 
   async function handleCopyCommand() {
@@ -528,6 +681,7 @@ export function TemplateViewer({
                           className={viewMode === "rendered" ? "is-active" : ""}
                           onClick={() => {
                             setViewMode("rendered");
+                            emitViewState({ viewMode: "rendered" });
                           }}
                         >
                           Rendered
@@ -537,6 +691,7 @@ export function TemplateViewer({
                           className={viewMode === "source" ? "is-active" : ""}
                           onClick={() => {
                             setViewMode("source");
+                            emitViewState({ viewMode: "source" });
                           }}
                         >
                           Source
@@ -546,6 +701,7 @@ export function TemplateViewer({
                           className={viewMode === "split" ? "is-active" : ""}
                           onClick={() => {
                             setViewMode("split");
+                            emitViewState({ viewMode: "split" });
                           }}
                         >
                           Split
@@ -701,6 +857,7 @@ export function TemplateViewer({
                   onClick={() => {
                     setShell("powershell");
                     setCommandStatus("");
+                    emitViewState({ shell: "powershell" });
                   }}
                 >
                   PowerShell
@@ -711,6 +868,7 @@ export function TemplateViewer({
                   onClick={() => {
                     setShell("posix");
                     setCommandStatus("");
+                    emitViewState({ shell: "posix" });
                   }}
                 >
                   POSIX
@@ -728,8 +886,10 @@ export function TemplateViewer({
                 value={targetDir}
                 placeholder="./my-project"
                 onChange={(event) => {
-                  setTargetDir(event.target.value);
+                  const nextTargetDir = event.target.value;
+                  setTargetDir(nextTargetDir);
                   setCommandStatus("");
+                  emitViewState({ targetDir: nextTargetDir });
                 }}
               />
             </div>

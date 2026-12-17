@@ -63,10 +63,34 @@ describe("Web App read-only Viewer MCP contract", { tags: ["unit"] }, () => {
         "read_descriptor",
         "load_bundle",
         "set_citations",
+        "get_view_state",
+        "set_view_state",
         "session_state",
         "close",
         "session_suspend",
       ]);
+
+      const initialViewState = await client.callTool({
+        name: "get_view_state",
+        arguments: {},
+      });
+      expect(initialViewState.isError).not.toBe(true);
+      expect(initialViewState.structuredContent).toMatchObject({
+        viewStateSeq: 0,
+        viewState: { currentPage: "web/index.html" },
+      });
+
+      const updatedViewState = await client.callTool({
+        name: "set_view_state",
+        arguments: { state: { currentPage: "web/pages/about.html" } },
+      });
+      expect(updatedViewState.isError).not.toBe(true);
+      expect(session.state().meta).toMatchObject({
+        revision: 0,
+        dirty: false,
+        viewStateSeq: 1,
+        viewState: { currentPage: "web/pages/about.html" },
+      });
 
       for (const name of ["show_web_app", "read_descriptor"]) {
         expect(
@@ -125,6 +149,7 @@ describe("Web App read-only Viewer MCP contract", { tags: ["unit"] }, () => {
           confirmedCid: nextCid,
           dirty: false,
           readOnly: true,
+          viewState: { currentPage: "web/index.html" },
         },
       });
       const closed = await client.callTool({ name: "close", arguments: {} });

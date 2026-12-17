@@ -205,8 +205,8 @@ catalogs:
       specifier: 0.1.0
       version: 0.1.0
     '@ipab/viewer-sdk':
-      specifier: 0.1.0
-      version: 0.1.0
+      specifier: 0.2.1
+      version: 0.2.1
     '@modelcontextprotocol/sdk':
       specifier: 1.32.2
       version: 1.32.2
@@ -416,7 +416,7 @@ importers:
         version: 0.1.0(supports-color@10.2.2)
       '@ipab/viewer-sdk':
         specifier: 'catalog:'
-        version: 0.1.0(supports-color@10.2.2)
+        version: 0.2.1(supports-color@10.2.2)
       liquidjs:
         specifier: 'catalog:'
         version: 10.30.1
@@ -471,7 +471,7 @@ importers:
         version: 0.1.0(supports-color@10.2.2)
       '@ipab/viewer-sdk':
         specifier: 'catalog:'
-        version: 0.1.0(supports-color@10.2.2)
+        version: 0.2.1(supports-color@10.2.2)
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -891,8 +891,8 @@ packages:
     resolution: {integrity: sha512-XMLKl1sSPNZmRzZjSWh1v7Mrw8kbCJWNBd5srvyo9smCo+CCDBOmlbXdb21GEu/vGgYGiB5d39GgMyHPnF/JAg==}
     engines: {node: '>=22.20.0'}
 
-  '@ipab/viewer-sdk@0.1.0':
-    resolution: {integrity: sha512-9MwBEyznsnuwNlJVw5jahh88d0qRRLW+TsNIBdw3hxH1emYjMUUDP0YHXVZv/1yULe4axJNJdQZ/fmAV4BzhPQ==}
+  '@ipab/viewer-sdk@0.2.1':
+    resolution: {integrity: sha512-24mM2Yzn77sMFBqSKI7VKcedMDsqqeClqPE3PQyMzEnseeqOu6MMi4SlDBdOwH8cZSrt5GHUoSJFrpYadvlqSg==}
     engines: {node: '>=22.20.0'}
 
   '@ipld/car@5.4.6':
@@ -4135,7 +4135,7 @@ snapshots:
       - '@cfworker/json-schema'
       - supports-color
 
-  '@ipab/viewer-sdk@0.1.0(supports-color@10.2.2)':
+  '@ipab/viewer-sdk@0.2.1(supports-color@10.2.2)':
     dependencies:
       '@ipab/app-sdk': 0.1.0
       '@ipab/bundle': 0.1.0(supports-color@10.2.2)

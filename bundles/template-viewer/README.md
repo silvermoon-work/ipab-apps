@@ -24,16 +24,23 @@ interactively previewing Project Template Content Bundles
   `load_bundle` replaces the preview in place and resets local parameter inputs
   and citations when the bundle changes.
 - **Bidirectional citations**: `bootViewer` connects the read-only view;
-  `mountViewerSelection` provides the bottom-right Citations dock. Pick template
-  overview/metadata, parameters, file-tree entries, or source/rendered preview
-  blocks to share numbered `[1]`/`[2]` references with the Agent. The Agent can
-  use built-in `set_citations` to highlight targets, open the panel, enable
-  picking, and focus a citation. Stable `data-ipab-target` locators use
-  `template:overview`, `template:metadata`, `parameter:<name>`,
-  `directory:<path>`, `file:<outputPath>`, `preview:<outputPath>`,
-  `source:<outputPath>`, and `rendered:<outputPath>` for visible nodes. React
-  updates refresh DOM selections; unmount disposes the controller. Overlay/dock
-  layers are 20/30, above the current non-sticky page headers.
+  `mountViewerSelection` provides the draggable bottom-right Citations dock.
+  Pick template overview/metadata, parameters, file-tree entries, or
+  source/rendered preview blocks to share numbered `[1]`/`[2]` references with
+  the Agent. The Agent can use built-in `set_citations` to highlight targets,
+  open the panel, enable picking, and focus a citation. Stable
+  `data-ipab-target` locators use `template:overview`, `template:metadata`,
+  `parameter:<name>`, `directory:<path>`, `file:<outputPath>`,
+  `preview:<outputPath>`, `source:<outputPath>`, and `rendered:<outputPath>`.
+  `onFocusTarget` expands collapsed ancestor directories, selects the target
+  file, and switches between `source` and `rendered` views before highlighting;
+  `isTargetValid` preserves cross-view citations while pruning removed targets.
+  Overlay/dock layers are 20/30, above the current non-sticky page headers.
+- **Bidirectional view state (`get_view_state` / `set_view_state`)**: exposes
+  non-dirty preview state (`inputs`, `selectedPath`, `viewMode`, `shell`,
+  `targetDir`) bidirectionally between the UI and Agent without changing
+  `revision`, `dirty`, or `confirmedCid`, and automatically resets on
+  `load_bundle`.
 - **Rendered export**: packages rendered output into an uncompressed `.zip`
   archive or single file for browser download. (When running inside IPAB's
   sandboxed iframe where browser downloads are restricted, use the copyable

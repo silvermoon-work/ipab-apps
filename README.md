@@ -22,11 +22,11 @@ pnpm install
 pnpm check
 ```
 
-The SDK and core dependency baseline is `@ipab/*@0.1.0`, pinned in
-`pnpm-workspace.yaml`. Viewer SDK queries capture a model snapshot in FIFO
-order, then execute outside the write queue so slow queries do not block
-Agent-driven edits, saving, or closing. Query handlers performing asynchronous
-I/O must forward `ctx.signal` to it.
+The SDK and core dependency baseline is `@ipab/*@0.1.0` (with
+`@ipab/viewer-sdk@0.2.1`), pinned in `pnpm-workspace.yaml`. Viewer SDK queries
+capture a model snapshot in FIFO order, then execute outside the write queue so
+slow queries do not block Agent-driven edits, saving, or closing. Query handlers
+performing asynchronous I/O must forward `ctx.signal` to it.
 
 ## Releases
 

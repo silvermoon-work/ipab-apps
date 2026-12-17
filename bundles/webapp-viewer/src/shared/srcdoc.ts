@@ -634,11 +634,11 @@ function buildBootstrapScript(
     renderPinned();
   }
 
-  function focusCitation(locator, selector) {
+  function focusCitation(locator, selector, scroll) {
     const existing = pinned.find((item) => item.data && item.data.locator === locator && item.el && item.el.isConnected);
     const el = existing ? existing.el : findElementBySelector(selector);
     if (!el) return;
-    if (typeof el.scrollIntoView === "function") {
+    if (scroll !== false && typeof el.scrollIntoView === "function") {
       el.scrollIntoView({ behavior: "smooth", block: "center" });
     }
     for (const item of pinned) item.focused = false;
@@ -816,6 +816,7 @@ function buildBootstrapScript(
       focusCitation(
         typeof msg.locator === "string" ? msg.locator : "",
         typeof msg.selector === "string" ? msg.selector : "",
+        msg.scroll !== false,
       );
     }
   });

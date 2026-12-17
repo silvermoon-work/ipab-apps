@@ -75,6 +75,18 @@ function createRuntime() {
   const listeners = new Set<(next: ViewerSessionState<WebAppModel>) => void>();
   const hostListeners = new Set<(context: McpAppHostContext) => void>();
   const scheduleModelContext = vi.fn(() => Promise.resolve());
+  const setViewState = vi.fn((nextViewState: unknown) => {
+    state = {
+      ...state,
+      meta: {
+        ...state.meta,
+        viewState: nextViewState,
+        viewStateSeq: (state.meta.viewStateSeq ?? 0) + 1,
+      },
+    };
+    for (const listener of listeners) listener(state);
+    return Promise.resolve(state);
+  });
   const runtime: ViewerRuntime<WebAppModel> = {
     get current() {
       return state;
@@ -94,11 +106,13 @@ function createRuntime() {
       throw new Error("Not used by this view");
     },
     query: vi.fn(() => Promise.resolve({ content: [] })),
+    setViewState,
     close: vi.fn(() => Promise.resolve()),
   };
   return {
     runtime,
     scheduleModelContext,
+    setViewState,
     listeners,
     hostListeners,
     emit: (next: ViewerSessionState<WebAppModel>) => {
@@ -171,8 +185,14 @@ describe("Web App view", { tags: ["mock"] }, () => {
   it("bridges iframe element selections and Agent citations bidirectionally without resetting iframe state", async () => {
     const root = document.createElement("main");
     document.body.append(root);
-    const { runtime, emit, listeners, hostListeners, scheduleModelContext } =
-      createRuntime();
+    const {
+      runtime,
+      emit,
+      listeners,
+      hostListeners,
+      scheduleModelContext,
+      setViewState,
+    } = createRuntime();
     const unmount = mountWebAppView(root, runtime);
     expect(unmount).toBeTypeOf("function");
     const selection = selectionState.current!;
@@ -315,13 +335,15 @@ describe("Web App view", { tags: ["mock"] }, () => {
           type: "ipab-web-app:focus-citation",
           locator: "web/index.html#button#increment",
           selector: "button#increment",
+          scroll: true,
         },
         "*",
       );
       expect(frame.srcdoc).toBe("<p>Live page state</p>");
 
-      // Focusing a citation on another page navigates and replays focus on load.
+      // Focusing a citation on another page navigates, syncs viewState, and replays focus (including scroll: false) on load.
       postMessage.mockClear();
+      setViewState.mockClear();
       emit({
         ...runtime.current,
         meta: {
@@ -330,19 +352,51 @@ describe("Web App view", { tags: ["mock"] }, () => {
             seq: 2,
             citations: [{ locator: "web/pages/about.html#h1", ref: 1 }],
             focus: "web/pages/about.html#h1",
+            scroll: false,
           },
         },
       });
       expect(frame.srcdoc).toContain("<h1>About</h1>");
+      expect(setViewState).toHaveBeenCalledWith({
+        currentPage: "web/pages/about.html",
+      });
       frame.dispatchEvent(new Event("load"));
       expect(postMessage).toHaveBeenCalledWith(
         {
           type: "ipab-web-app:focus-citation",
           locator: "web/pages/about.html#h1",
           selector: "h1",
+          scroll: false,
         },
         "*",
       );
+
+      // Agent set_view_state navigates back to index.html without calling setViewState again.
+      setViewState.mockClear();
+      emit({
+        ...runtime.current,
+        meta: {
+          ...runtime.current.meta,
+          viewStateSeq: 2,
+          viewState: { currentPage: "web/index.html" },
+        },
+      });
+      expect(frame.srcdoc).toContain("<h1>Home</h1>");
+      expect(setViewState).not.toHaveBeenCalled();
+
+      // User navigating inside the iframe syncs currentPage to viewState.
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          data: {
+            type: "ipab-web-app:navigate",
+            path: "web/pages/about.html",
+          },
+        }),
+      );
+      expect(setViewState).toHaveBeenCalledWith({
+        currentPage: "web/pages/about.html",
+      });
 
       emit({
         model: { ...SAMPLE_MODEL, bundleCid: "next-bundle" },

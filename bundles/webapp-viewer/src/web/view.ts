@@ -7,7 +7,11 @@ import {
   type ViewerSelectionTarget,
   type ViewerViewMount,
 } from "@ipab/viewer-sdk/view";
-import { webAppModelSchema, type WebAppModel } from "../shared/model.js";
+import {
+  webAppModelSchema,
+  webAppViewStateSchema,
+  type WebAppModel,
+} from "../shared/model.js";
 import { buildWebAppSrcdoc } from "../shared/srcdoc.js";
 
 const APP_NAME = "ipab-webapp-viewer";
@@ -117,6 +121,7 @@ function toViewerSelectionTarget(
 
 export interface MountWebAppOptions {
   readonly onRender?: () => void;
+  readonly onPageChange?: (pagePath: string) => void;
   readonly onIframeSelections?: (
     targets: readonly ViewerSelectionTarget[],
   ) => void;
@@ -129,9 +134,13 @@ export function mountWebApp(
   options: MountWebAppOptions = {},
 ): {
   readonly update: (next: unknown) => void;
+  readonly navigateTo: (pagePath: string) => void;
   readonly setSelectMode: (enabled: boolean) => void;
   readonly syncCitations: (items: readonly ViewerSelectionItem[]) => void;
-  readonly focusCitation: (locator: string) => void;
+  readonly focusCitation: (
+    locator: string,
+    focusOptions?: { readonly scroll?: boolean },
+  ) => void;
   readonly dispose: () => void;
 } {
   const doc = container.ownerDocument;
@@ -140,7 +149,10 @@ export function mountWebApp(
   let currentPage = model.descriptor.entry;
   let selectMode = false;
   let latestCitations: readonly ViewerSelectionItem[] = [];
-  let pendingFocus: string | null = null;
+  let pendingFocus: {
+    readonly locator: string;
+    readonly scroll: boolean;
+  } | null = null;
 
   const shell = doc.createElement("div");
   shell.className = "web-app-shell";
@@ -192,17 +204,19 @@ export function mountWebApp(
     postToFrame({ type: "ipab-web-app:sync-citations", citations: mapped });
   };
 
-  const sendFocusToFrame = (locator: string) => {
+  const sendFocusToFrame = (locator: string, scroll: boolean) => {
     const parsed = parseCitationTarget(locator, currentPage, htmlPages());
     if (parsed.pagePath !== currentPage) {
-      pendingFocus = locator;
+      pendingFocus = { locator, scroll };
       renderPage(parsed.pagePath);
+      options.onPageChange?.(parsed.pagePath);
       return;
     }
     postToFrame({
       type: "ipab-web-app:focus-citation",
       locator,
       selector: parsed.selector,
+      scroll,
     });
   };
 
@@ -225,7 +239,7 @@ export function mountWebApp(
     if (pendingFocus) {
       const target = pendingFocus;
       pendingFocus = null;
-      sendFocusToFrame(target);
+      sendFocusToFrame(target.locator, target.scroll);
     }
   });
 
@@ -247,7 +261,10 @@ export function mountWebApp(
         (asset) =>
           asset.path === msg.path && asset.mimeType.startsWith("text/html"),
       );
-      if (target) renderPage(target.path);
+      if (target) {
+        renderPage(target.path);
+        options.onPageChange?.(target.path);
+      }
     } else if (
       msg.type === "ipab-web-app:selections" &&
       Array.isArray(msg.selections)
@@ -281,6 +298,11 @@ export function mountWebApp(
         sameBundle && stillExists ? currentPage : model.descriptor.entry,
       );
     },
+    navigateTo(pagePath) {
+      if (pagePath === currentPage) return;
+      if (!htmlPages().has(pagePath)) return;
+      renderPage(pagePath);
+    },
     setSelectMode(enabled) {
       selectMode = enabled;
       postToFrame({ type: "ipab-web-app:set-select-mode", enabled });
@@ -289,8 +311,8 @@ export function mountWebApp(
       latestCitations = items;
       pushCitationsToFrame();
     },
-    focusCitation(locator) {
-      sendFocusToFrame(locator);
+    focusCitation(locator, focusOptions) {
+      sendFocusToFrame(locator, focusOptions?.scroll ?? true);
     },
     dispose() {
       win?.removeEventListener("message", onMessage);
@@ -307,6 +329,13 @@ export const mountWebAppView: ViewerViewMount<WebAppModel, HTMLElement> = (
     current?: ReturnType<typeof mountViewerSelection>;
   } = {};
   const mounted = mountWebApp(container, runtime.current.model, {
+    onPageChange(pagePath) {
+      const parsed = webAppViewStateSchema.safeParse(
+        runtime.current.meta.viewState,
+      );
+      if (parsed.success && parsed.data.currentPage === pagePath) return;
+      void runtime.setViewState({ currentPage: pagePath }).catch(() => {});
+    },
     onIframeSelections(targets) {
       selectionRef.current?.setTargets(targets);
     },
@@ -316,8 +345,23 @@ export const mountWebAppView: ViewerViewMount<WebAppModel, HTMLElement> = (
   });
   const shell = container.querySelector<HTMLElement>(".web-app-shell")!;
   const status = container.querySelector<HTMLElement>(".web-app-status")!;
+  let lastBundleCid: string | undefined;
+  let lastViewStateSeq: number | undefined;
   const applyState = (state: typeof runtime.current) => {
+    const bundleChanged =
+      lastBundleCid !== undefined && lastBundleCid !== state.model.bundleCid;
+    lastBundleCid = state.model.bundleCid;
     mounted.update(state.model);
+    const seqChanged = state.meta.viewStateSeq !== lastViewStateSeq;
+    lastViewStateSeq = state.meta.viewStateSeq;
+    if (!bundleChanged || seqChanged) {
+      const parsedViewState = webAppViewStateSchema.safeParse(
+        state.meta.viewState,
+      );
+      if (parsedViewState.success) {
+        mounted.navigateTo(parsedViewState.data.currentPage);
+      }
+    }
     const { revision, dirty, confirmedCid } = state.meta;
     status.textContent = `Revision ${String(revision)} · ${dirty ? "Dirty" : "Clean"} · Confirmed ${confirmedCid}`;
   };
@@ -335,8 +379,8 @@ export const mountWebAppView: ViewerViewMount<WebAppModel, HTMLElement> = (
       onSelectionsChange(items) {
         mounted.syncCitations(items);
       },
-      onFocusTarget(locator) {
-        mounted.focusCitation(locator);
+      onFocusTarget(locator, focusOptions) {
+        mounted.focusCitation(locator, focusOptions);
       },
     },
     document: container.ownerDocument,

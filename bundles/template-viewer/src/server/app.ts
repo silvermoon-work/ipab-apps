@@ -8,6 +8,7 @@ import {
 import { z } from "zod";
 import templateSchema from "../../schemas/template.json" with { type: "json" };
 import {
+  initialTemplateViewState,
   isTemplateBundleViewData,
   orderedParameterNames,
   type TemplateBundleViewData,
@@ -31,6 +32,16 @@ export const templateViewDataModel: SchemaParser<TemplateBundleViewData> = {
 };
 
 const emptyInputSchema = z.object({}).strict();
+
+export const templateViewStateSchema = z
+  .object({
+    inputs: z.record(z.string(), z.string()),
+    selectedPath: z.string(),
+    viewMode: z.enum(["rendered", "source", "split"]),
+    shell: z.enum(["powershell", "posix"]),
+    targetDir: z.string(),
+  })
+  .strict();
 
 export const templateCodec: ViewerCodec<TemplateBundleViewData> = {
   type: templateBundleType,
@@ -117,4 +128,11 @@ export const templateViewer = defineViewer<TemplateBundleViewData>({
       entry: MCP_VIEWER_ASSET_PATH,
     },
   ],
+  viewState: {
+    schema: templateViewStateSchema,
+    initial: (model: Readonly<TemplateBundleViewData>) =>
+      initialTemplateViewState(model),
+    description:
+      "Interactive template preview state (parameter inputs, selected output file, Liquid view mode, CLI shell syntax, and output directory).",
+  },
 });

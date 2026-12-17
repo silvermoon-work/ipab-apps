@@ -196,11 +196,56 @@ describe(
           "read_template",
           "load_bundle",
           "set_citations",
+          "get_view_state",
+          "set_view_state",
           "session_state",
           "close",
           "session_suspend",
         ]);
         expect(tools.map((tool) => tool.name)).not.toContain("save");
+
+        const initialViewState = await client.callTool({
+          name: "get_view_state",
+          arguments: {},
+        });
+        expect(initialViewState.isError).not.toBe(true);
+        expect(initialViewState.structuredContent).toMatchObject({
+          viewStateSeq: 0,
+          viewState: {
+            inputs: { name: "my-project", description: "" },
+            selectedPath: "README.md",
+            viewMode: "rendered",
+            shell: "powershell",
+            targetDir: "",
+          },
+        });
+
+        const updatedViewState = await client.callTool({
+          name: "set_view_state",
+          arguments: {
+            state: {
+              inputs: { name: "demo-app", description: "preview" },
+              selectedPath: "README.md",
+              viewMode: "split",
+              shell: "posix",
+              targetDir: "./out",
+            },
+          },
+        });
+        expect(updatedViewState.isError).not.toBe(true);
+        expect(session.state().meta).toMatchObject({
+          revision: 0,
+          dirty: false,
+          confirmedCid: SAMPLE_CID,
+          viewStateSeq: 1,
+          viewState: {
+            inputs: { name: "demo-app", description: "preview" },
+            selectedPath: "README.md",
+            viewMode: "split",
+            shell: "posix",
+            targetDir: "./out",
+          },
+        });
 
         const { resources } = await client.listResources();
         expect(resources).toEqual([
