@@ -1,5 +1,5 @@
 import { parseData, safePath } from "@ipab/bundle/data";
-import { readOpenFile, type OpenBundleReader } from "@ipab/open-sdk/viewer";
+import { readViewerFile, type ViewerBundleReader } from "@ipab/viewer-sdk";
 import {
   descriptorSchema,
   MAX_DESCRIPTOR_BYTES,
@@ -42,7 +42,7 @@ function decodeUtf8IfPossible(bytes: Uint8Array): string | null {
 }
 
 export async function loadWebApp(
-  bundle: OpenBundleReader,
+  bundle: ViewerBundleReader,
   options: {
     readonly signal?: AbortSignal;
     readonly staticHost?: StaticChannelHostLike | null;
@@ -52,7 +52,7 @@ export async function loadWebApp(
   signal?.throwIfAborted();
   const readOptions = signal ? { signal } : {};
 
-  const entryBytes = await readOpenFile(
+  const entryBytes = await readViewerFile(
     await bundle.readFile(bundle.manifest.entry, readOptions),
     MAX_DESCRIPTOR_BYTES,
     signal,
@@ -112,7 +112,7 @@ export async function loadWebApp(
       continue;
     }
 
-    const rawBytes = await readOpenFile(
+    const rawBytes = await readViewerFile(
       await bundle.readFile(path, readOptions),
       Math.min(MAX_FILE_BYTES, MAX_TOTAL_BYTES - totalBytes),
       signal,

@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "@ipab/bundle": "catalog:",
-    "@ipab/open-sdk": "catalog:",
+    "@ipab/viewer-sdk": "catalog:",
     "liquidjs": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",

@@ -1,9 +1,8 @@
 # IPAB Template Viewer App
 
-A private read-only IPAB MCP App built on
-[`@ipab/open-sdk`](../../packages/open-sdk) for inspecting and interactively
-previewing Project Template Content Bundles (`urn:ipab:project-template.v1`,
-canonical type CID
+A private read-only IPAB MCP App built on `@ipab/viewer-sdk` for inspecting and
+interactively previewing Project Template Content Bundles
+(`urn:ipab:project-template.v1`, canonical type CID
 `bafyreieosvcalrhqa3brr3zmxuoryztfmqez2y5ugb37kgrsamvq6n6v5u`).
 
 ## Capabilities
@@ -21,13 +20,42 @@ canonical type CID
   the MCP App View in the Daemon Browser Host or connected MCP Host.
 - **Theme adaptation**: follows explicit MCP Host light/dark theme changes, with
   system color preference as the standalone viewer fallback.
+- **Session state**: displays revision, dirty state, and confirmed CID. Built-in
+  `load_bundle` replaces the preview in place and resets local parameter inputs
+  and citations when the bundle changes.
+- **Bidirectional citations**: `bootViewer` connects the read-only view;
+  `mountViewerSelection` provides the bottom-right Citations dock. Pick template
+  overview/metadata, parameters, file-tree entries, or source/rendered preview
+  blocks to share numbered `[1]`/`[2]` references with the Agent. The Agent can
+  use built-in `set_citations` to highlight targets, open the panel, enable
+  picking, and focus a citation. Stable `data-ipab-target` locators use
+  `template:overview`, `template:metadata`, `parameter:<name>`,
+  `directory:<path>`, `file:<outputPath>`, `preview:<outputPath>`,
+  `source:<outputPath>`, and `rendered:<outputPath>` for visible nodes. React
+  updates refresh DOM selections; unmount disposes the controller. Overlay/dock
+  layers are 20/30, above the current non-sticky page headers.
 - **Rendered export**: packages rendered output into an uncompressed `.zip`
   archive or single file for browser download. (When running inside IPAB's
   sandboxed iframe where browser downloads are restricted, use the copyable
   `ipab template render` command to materialize files on disk.)
 
 It is read-only and never installs dependencies, writes to the filesystem, or
-executes template code.
+executes template code. Only `show_template` and `read_template` are custom
+queries; session lifecycle, bundle loading, and citations are supplied by the
+SDK. There are no write operators or save codec. Parameter changes affect only
+local rendering.
+
+## Validation
+
+From the repository root (using the installed workspace dependencies):
+
+```sh
+pnpm --filter @ipab/template-viewer build
+pnpm --filter @ipab/template-viewer typecheck
+pnpm --filter @ipab/template-viewer test-ci
+pnpm exec eslint bundles/template-viewer --max-warnings=0
+pnpm exec prettier --check bundles/template-viewer
+```
 
 ## Usage
 

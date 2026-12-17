@@ -1,4 +1,4 @@
-import { runViewer } from "@ipab/open-sdk/viewer";
+import { runViewer } from "@ipab/viewer-sdk";
 import { webAppViewer } from "./app.js";
 import { closeStaticAssetsMounts } from "./static-content.js";
 

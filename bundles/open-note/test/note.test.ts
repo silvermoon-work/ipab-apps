@@ -1,7 +1,8 @@
 import { cid, fixture } from "./fixtures.js";
+import { parseBundlePreview } from "@ipab/bundle/data";
 import { describe, expect, it, vi } from "vitest";
 import {
-  noteEditor,
+  noteViewer,
   noteV1,
   noteV2,
   readBounded,
@@ -13,7 +14,7 @@ import {
 
 describe("dual exact Note codecs", { tags: ["unit"] }, () => {
   it("preserves the original exact v1 type and adds exactly one distinct v2 type", async () => {
-    const types = await supportedTypes(noteEditor);
+    const types = await supportedTypes(noteViewer);
     expect(types).toHaveLength(2);
     expect(types[0]!.typeCid).toBe(
       "bafyreibjsgv6lx4gnz75ie5bufxy2akoiuewnwlmvwzopuhkpfr2iwupmi",
@@ -44,6 +45,32 @@ describe("dual exact Note codecs", { tags: ["unit"] }, () => {
           : { version: 2, title: "Changed", body: { text: "Body" } },
       );
       expect(files["companion.txt"]).toBeDefined();
+    },
+  );
+  it.each([1, 2])(
+    "updates declared card previews without losing thumbnail metadata (v%s)",
+    async (version) => {
+      const encoder = new TextEncoder();
+      const { bundle } = await fixture(version, {
+        ".bundle.yaml": encoder.encode(
+          "title: Note\nentry: note.json\ntype: .bundle-type.yaml\npreview: card.yaml\n",
+        ),
+        "card.yaml": encoder.encode(
+          "title: Old\nlayout: large\nthumbnail:\n  path: cover.png\n  alt: Cover\n",
+        ),
+      });
+      const codec = version === 1 ? noteV1 : noteV2;
+      const patch = await codec.save!(
+        { title: "New", text: "Body\n\ntext" },
+        { bundle },
+      );
+      expect(Object.keys(patch)).toEqual(["note.json", "card.yaml"]);
+      expect(parseBundlePreview(patch["card.yaml"]!)).toMatchObject({
+        title: "New",
+        description: "Body text",
+        layout: "large",
+        thumbnail: { path: "cover.png", alt: "Cover" },
+      });
     },
   );
   it.each([1, 2])(

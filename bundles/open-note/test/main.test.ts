@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { runEditor } from "@ipab/open-sdk/editor";
-import type * as OpenSdkEditor from "@ipab/open-sdk/editor";
-import { noteEditor } from "../src/app.js";
+import { runViewer } from "@ipab/viewer-sdk";
+import type * as ViewerSdk from "@ipab/viewer-sdk";
+import { noteViewer } from "../src/app.js";
 
-vi.mock("@ipab/open-sdk/editor", async (original) => ({
-  ...(await original<typeof OpenSdkEditor>()),
-  runEditor: vi.fn(),
+vi.mock("@ipab/viewer-sdk", async (original) => ({
+  ...(await original<typeof ViewerSdk>()),
+  runViewer: vi.fn(),
 }));
 afterEach(() => {
   process.exitCode = undefined;
@@ -15,21 +15,21 @@ afterEach(() => {
 });
 
 describe("declarative Open Note startup", { tags: ["mock"] }, () => {
-  it("passes one minimal EditorDefinition to runEditor", async () => {
-    vi.mocked(runEditor).mockResolvedValue({
+  it("passes one minimal ViewerDefinition to runViewer", async () => {
+    vi.mocked(runViewer).mockResolvedValue({
       status: "closed",
       bundleCid: "bafy-test",
       revision: 0,
     });
     await import("../src/main.js");
-    expect(runEditor).toHaveBeenCalledWith({
-      editor: noteEditor,
+    expect(runViewer).toHaveBeenCalledWith({
+      viewer: noteViewer,
     });
   });
   it.each([new Error("startup failed"), "not an Error"])(
     "reports startup failure only on stderr (%j)",
     async (failure) => {
-      vi.mocked(runEditor).mockRejectedValue(failure);
+      vi.mocked(runViewer).mockRejectedValue(failure);
       const error = vi.spyOn(console, "error").mockImplementation(() => {});
       await import("../src/main.js");
       await vi.waitFor(() => {

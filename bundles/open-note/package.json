@@ -18,7 +18,7 @@
     "test-coverage": "node scripts/test-coverage.mjs"
   },
   "dependencies": {
-    "@ipab/open-sdk": "catalog:",
+    "@ipab/viewer-sdk": "catalog:",
     "@ipab/bundle": "catalog:",
     "@modelcontextprotocol/sdk": "catalog:",
     "zod": "catalog:"

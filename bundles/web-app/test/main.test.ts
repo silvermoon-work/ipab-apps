@@ -1,7 +1,7 @@
-import { runViewer } from "@ipab/open-sdk/viewer";
+import { runViewer } from "@ipab/viewer-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@ipab/open-sdk/viewer", async (importOriginal) => {
+vi.mock("@ipab/viewer-sdk", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
@@ -22,6 +22,7 @@ describe("Web App entry", { tags: ["mock"] }, () => {
     vi.mocked(runViewer).mockResolvedValue({
       status: "closed",
       bundleCid: "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+      revision: 0,
     });
     const fresh = await import("../src/server/app.js");
     await import("../src/server/main.js");

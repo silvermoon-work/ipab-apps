@@ -1,24 +1,32 @@
 import {
-  defineEditor,
-  type BundleCodec,
-  type EditorOperator,
-  type EditorQuery,
-} from "@ipab/open-sdk/editor";
+  parseBundlePreview,
+  PREVIEW_MANIFEST_MAX_BYTES,
+} from "@ipab/bundle/data";
+import {
+  defineViewer,
+  createCardPreviewPatch,
+  readViewerFile,
+  type ViewerCodec,
+  type ViewerFilePatch,
+  type ViewerOperator,
+  type ViewerQuery,
+  type ViewerSaveContext,
+} from "@ipab/viewer-sdk";
 import { z } from "zod";
 import v1 from "../schemas/note.json" with { type: "json" };
 import v2 from "../schemas/note-v2.json" with { type: "json" };
 import { parseMarkdownBlocks, type MarkdownBlock } from "./markdown-blocks.js";
 import {
-  NOTE_EDITOR_ASSET_PATH,
-  NOTE_EDITOR_VIEW_URI,
+  NOTE_VIEWER_ASSET_PATH,
+  NOTE_VIEWER_VIEW_URI,
   noteSchema,
   type NoteModel,
 } from "./model.js";
 
-export { supportedTypes } from "@ipab/open-sdk/editor";
+export { supportedTypes } from "@ipab/viewer-sdk";
 export {
-  NOTE_EDITOR_ASSET_PATH,
-  NOTE_EDITOR_VIEW_URI,
+  NOTE_VIEWER_ASSET_PATH,
+  NOTE_VIEWER_VIEW_URI,
   noteSchema,
   type NoteModel,
 };
@@ -37,35 +45,11 @@ export async function readBounded(
   stream: ReadableStream<Uint8Array>,
   signal?: AbortSignal,
 ): Promise<unknown> {
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  const abort = () => {
-    void reader.cancel().catch(() => {});
-  };
-  signal?.addEventListener("abort", abort, { once: true });
-  try {
-    for (;;) {
-      signal?.throwIfAborted();
-      const next = await reader.read();
-      signal?.throwIfAborted();
-      if (next.done) break;
-      size += next.value.length;
-      if (size > 1024 * 1024)
-        throw new Error("Note entry exceeds 1048576 bytes");
-      chunks.push(next.value);
-    }
-    return JSON.parse(
-      new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)),
-    ) as unknown;
-  } finally {
-    signal?.removeEventListener("abort", abort);
-    try {
-      await reader.cancel();
-    } finally {
-      reader.releaseLock();
-    }
-  }
+  return JSON.parse(
+    new TextDecoder("utf-8", { fatal: true }).decode(
+      await readViewerFile(stream, 1024 * 1024, signal),
+    ),
+  ) as unknown;
 }
 
 const bytes = (value: unknown) => {
@@ -77,7 +61,40 @@ const bytes = (value: unknown) => {
   return encoded;
 };
 
-export const noteV1: BundleCodec<NoteModel> = {
+function saveNote(
+  note: NoteModel,
+  payload: unknown,
+  { bundle, signal }: ViewerSaveContext,
+): ViewerFilePatch | Promise<ViewerFilePatch> {
+  const files = {
+    [bundle.manifest.entry]: bytes(payload),
+  };
+  const previewPath = bundle.manifest.preview;
+  if (!previewPath) return files;
+  return (async () => {
+    const preview = parseBundlePreview(
+      await readViewerFile(
+        await bundle.readFile(previewPath, signal ? { signal } : {}),
+        PREVIEW_MANIFEST_MAX_BYTES,
+        signal,
+      ),
+      PREVIEW_MANIFEST_MAX_BYTES,
+    );
+    return {
+      ...files,
+      ...createCardPreviewPatch({
+        previewPath,
+        preview: {
+          ...preview,
+          title: note.title,
+          description: note.text.replace(/\s+/g, " ").trim().slice(0, 160),
+        },
+      }),
+    };
+  })();
+}
+
+export const noteV1: ViewerCodec<NoteModel, ViewerFilePatch> = {
   type: v1,
   async load(bundle, { signal }) {
     signal?.throwIfAborted();
@@ -90,11 +107,12 @@ export const noteV1: BundleCodec<NoteModel> = {
   },
   save(model, { bundle, signal }) {
     signal?.throwIfAborted();
-    return { [bundle.manifest.entry]: bytes(noteSchema.parse(model)) };
+    const note = noteSchema.parse(model);
+    return saveNote(note, note, { bundle, ...(signal ? { signal } : {}) });
   },
 };
 
-export const noteV2: BundleCodec<NoteModel> = {
+export const noteV2: ViewerCodec<NoteModel, ViewerFilePatch> = {
   type: v2,
   async load(bundle, { signal }) {
     signal?.throwIfAborted();
@@ -109,13 +127,15 @@ export const noteV2: BundleCodec<NoteModel> = {
   save(model, { bundle, signal }) {
     signal?.throwIfAborted();
     const note = noteSchema.parse(model);
-    return {
-      [bundle.manifest.entry]: bytes({
+    return saveNote(
+      note,
+      {
         version: 2,
         title: note.title,
         body: { text: note.text },
-      }),
-    };
+      },
+      { bundle, ...(signal ? { signal } : {}) },
+    );
   },
 };
 
@@ -125,11 +145,11 @@ export interface ShowNoteOutput {
   readonly summary: string;
 }
 
-export const showNoteQuery: EditorQuery<NoteModel, Record<string, never>> = {
+export const showNoteQuery: ViewerQuery<NoteModel, Record<string, never>> = {
   description:
-    "Show the shared note in the interactive Open Note view and return a plain-text summary with Markdown blocks.",
+    "Show the shared note in the read-only Open Note view and return a plain-text summary with Markdown blocks.",
   input: emptyInputSchema,
-  viewUri: NOTE_EDITOR_VIEW_URI,
+  viewUri: NOTE_VIEWER_VIEW_URI,
   execute(model) {
     const blocks = parseMarkdownBlocks(model);
     const blockSummary = blocks
@@ -154,14 +174,14 @@ export const showNoteQuery: EditorQuery<NoteModel, Record<string, never>> = {
   },
 };
 
-export const readEntryQuery: EditorQuery<NoteModel, Record<string, never>> = {
+export const readEntryQuery: ViewerQuery<NoteModel, Record<string, never>> = {
   description:
     "Read the current shared note. No other CID or path is accessible.",
   input: emptyInputSchema,
   execute: (model) => ({ content: [], structuredContent: { ...model } }),
 };
 
-export const updateNoteOperator: EditorOperator<NoteModel, NoteModel> = {
+export const updateNoteOperator: ViewerOperator<NoteModel, NoteModel> = {
   description:
     "Replace the shared validated note model in memory. Does not persist until save.",
   input: noteSchema,
@@ -170,7 +190,7 @@ export const updateNoteOperator: EditorOperator<NoteModel, NoteModel> = {
   }),
 };
 
-export const noteEditor = defineEditor<NoteModel>({
+export const noteViewer = defineViewer<NoteModel>({
   name: "ipab-open-note",
   version: "0.0.0",
   model: noteSchema,
@@ -184,10 +204,10 @@ export const noteEditor = defineEditor<NoteModel>({
   },
   views: [
     {
-      resourceUri: NOTE_EDITOR_VIEW_URI,
-      name: "editor",
-      description: "Interactive Open Note editor and Markdown block preview",
-      entry: NOTE_EDITOR_ASSET_PATH,
+      resourceUri: NOTE_VIEWER_VIEW_URI,
+      name: "viewer",
+      description: "Read-only Open Note Markdown view with citations",
+      entry: NOTE_VIEWER_ASSET_PATH,
     },
   ],
 });

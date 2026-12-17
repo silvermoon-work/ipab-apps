@@ -1,12 +1,14 @@
-import { createElement, useEffect, useState } from "react";
+import { createElement, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  bootViewerView,
-  type BootViewerViewOptions,
+  bootViewer,
+  mountViewerSelection,
+  type BootViewerOptions,
   type McpAppHostContext,
   type ViewerViewMount,
-  type ViewerViewRuntime,
-} from "@ipab/open-sdk/viewer/view";
+  type ViewerRuntime,
+  type ViewerSelectionController,
+} from "@ipab/viewer-sdk/view";
 import {
   isTemplateBundleViewData,
   type TemplateBundleViewData,
@@ -36,10 +38,14 @@ function renderStartupError(container: HTMLElement, message: string): void {
 }
 
 export interface McpTemplateAppProps {
-  readonly runtime: ViewerViewRuntime<TemplateBundleViewData>;
+  readonly runtime: ViewerRuntime<TemplateBundleViewData>;
 }
 
 export function McpTemplateApp({ runtime }: McpTemplateAppProps) {
+  const selectionRoot = useRef<HTMLDivElement>(null);
+  const selection = useRef<ViewerSelectionController | null>(null);
+  const [meta, setMeta] = useState(runtime.current.meta);
+  const syncDom = useCallback(() => selection.current?.syncDom(), []);
   const [data, setData] = useState<TemplateBundleViewData | null>(() =>
     isTemplateBundleViewData(runtime.current.model)
       ? runtime.current.model
@@ -56,10 +62,12 @@ export function McpTemplateApp({ runtime }: McpTemplateAppProps) {
 
   useEffect(() => {
     const unsubState = runtime.subscribe((next) => {
+      setMeta(next.meta);
       if (isTemplateBundleViewData(next.model)) {
         setData(next.model);
         setError("");
       } else {
+        setData(null);
         setError("Invalid template viewer payload.");
       }
     });
@@ -72,15 +80,54 @@ export function McpTemplateApp({ runtime }: McpTemplateAppProps) {
     };
   }, [runtime]);
 
+  useEffect(() => {
+    const root = selectionRoot.current;
+    if (!root) return;
+    const controller = mountViewerSelection(runtime, {
+      strategy: { type: "dom", root },
+      position: "bottom-right",
+      zIndex: { overlay: 20, dock: 30 },
+      document: root.ownerDocument,
+    });
+    selection.current = controller;
+    controller.syncDom();
+    return () => {
+      selection.current = null;
+      controller.dispose();
+    };
+  }, [runtime]);
+
+  useEffect(syncDom);
+
   return (
-    <div className="mcp-template-shell" data-theme={theme}>
+    <div ref={selectionRoot} className="mcp-template-shell" data-theme={theme}>
+      <dl className="tv-meta tv-session" aria-label="Session state">
+        <div>
+          <dt>Revision</dt>
+          <dd>{meta.revision}</dd>
+        </div>
+        <div>
+          <dt>Dirty</dt>
+          <dd>{meta.dirty ? "Yes" : "No"}</dd>
+        </div>
+        <div>
+          <dt>Confirmed CID</dt>
+          <dd>
+            <code>{meta.confirmedCid}</code>
+          </dd>
+        </div>
+      </dl>
       {error && (
         <p className="tv-render-error" role="alert">
           {error}
         </p>
       )}
       {data
-        ? createElement(viewer, { data })
+        ? createElement(viewer, {
+            key: meta.bundle.cid,
+            data,
+            onDomChange: syncDom,
+          })
         : !error && (
             <p className="tv-empty" role="status">
               Loading template preview...
@@ -102,12 +149,12 @@ export const mountTemplateView: ViewerViewMount<
 };
 
 export interface MountMcpTemplateViewOptions {
-  readonly boot?: typeof bootViewerView;
-  readonly window?: BootViewerViewOptions<
+  readonly boot?: typeof bootViewer;
+  readonly window?: BootViewerOptions<
     TemplateBundleViewData,
     HTMLElement
   >["window"];
-  readonly document?: BootViewerViewOptions<
+  readonly document?: BootViewerOptions<
     TemplateBundleViewData,
     HTMLElement
   >["document"];
@@ -121,7 +168,7 @@ export async function mountMcpTemplateView(
   container: HTMLElement,
   options: MountMcpTemplateViewOptions = {},
 ): Promise<{ dispose(): void }> {
-  const boot = options.boot ?? bootViewerView;
+  const boot = options.boot ?? bootViewer;
   try {
     return await boot<TemplateBundleViewData, HTMLElement>({
       appInfo: { name: APP_NAME, version: APP_VERSION },

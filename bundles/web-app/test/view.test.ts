@@ -1,14 +1,39 @@
 // @vitest-environment jsdom
-import type {
-  McpAppHostContext,
-  ViewerViewRuntime,
-} from "@ipab/open-sdk/viewer/view";
-import { describe, expect, it, vi } from "vitest";
+import {
+  bootViewer,
+  mountViewerSelection,
+  type McpAppHostContext,
+  type ViewerRuntime,
+  type ViewerSelectionController,
+  type ViewerSessionState,
+} from "@ipab/viewer-sdk/view";
+import type * as ViewerSdk from "@ipab/viewer-sdk/view";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WebAppModel } from "../src/shared/model.js";
 import { bootWebApp, mountWebApp, mountWebAppView } from "../src/web/view.js";
+import { CID } from "./fixtures.js";
+
+const selectionState = vi.hoisted(() => ({
+  current: undefined as ViewerSelectionController | undefined,
+}));
+
+vi.mock("@ipab/viewer-sdk/view", async (importOriginal) => {
+  const actual = await importOriginal<typeof ViewerSdk>();
+  return {
+    ...actual,
+    bootViewer: vi.fn(),
+    mountViewerSelection: vi.fn(
+      (...args: Parameters<typeof actual.mountViewerSelection>) => {
+        const selection = actual.mountViewerSelection(...args);
+        selectionState.current = selection;
+        return selection;
+      },
+    ),
+  };
+});
 
 const SAMPLE_MODEL: WebAppModel = {
-  bundleCid: "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+  bundleCid: CID,
   descriptor: {
     version: 1,
     title: "<script>Not HTML</script>",
@@ -33,300 +58,282 @@ const SAMPLE_MODEL: WebAppModel = {
   totalBytes: 109,
 };
 
+function createRuntime() {
+  let state: ViewerSessionState<WebAppModel> = {
+    model: SAMPLE_MODEL,
+    meta: {
+      revision: 0,
+      confirmedCid: CID,
+      dirty: false,
+      readOnly: true,
+      status: "open",
+      bundle: { cid: CID, typeCid: CID },
+      target: null,
+      pendingDraft: null,
+    },
+  };
+  const listeners = new Set<(next: ViewerSessionState<WebAppModel>) => void>();
+  const hostListeners = new Set<(context: McpAppHostContext) => void>();
+  const scheduleModelContext = vi.fn(() => Promise.resolve());
+  const runtime: ViewerRuntime<WebAppModel> = {
+    get current() {
+      return state;
+    },
+    hostContext: { theme: "dark" },
+    scheduleModelContext,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    subscribeHostContext(listener) {
+      hostListeners.add(listener);
+      return () => hostListeners.delete(listener);
+    },
+    sendMessage: vi.fn(() => Promise.resolve()),
+    createEmbeddedSessionHostBridge() {
+      throw new Error("Not used by this view");
+    },
+    query: vi.fn(() => Promise.resolve({ content: [] })),
+    close: vi.fn(() => Promise.resolve()),
+  };
+  return {
+    runtime,
+    scheduleModelContext,
+    listeners,
+    hostListeners,
+    emit: (next: ViewerSessionState<WebAppModel>) => {
+      state = next;
+      for (const listener of listeners) listener(next);
+    },
+  };
+}
+
+afterEach(() => {
+  vi.clearAllMocks();
+  document.body.replaceChildren();
+});
+
 describe("Web App view", { tags: ["mock"] }, () => {
-  it("renders full-bleed srcdoc, navigates, drags floating dock, and reloads", () => {
+  it("isolates HTML, validates navigation, reloads, and falls back when a page disappears", () => {
     const root = document.createElement("main");
-    const mounted = mountWebApp(root, SAMPLE_MODEL);
-
-    const dock = root.querySelector<HTMLElement>(".floating-dock")!;
-    const anchorBtn = root.querySelector<HTMLButtonElement>(".dock-anchor")!;
-    expect(dock.getAttribute("data-page")).toBe("web/index.html");
-    expect(dock.getAttribute("data-mode")).toBe("normal");
+    document.body.append(root);
+    const onRender = vi.fn();
+    const mounted = mountWebApp(root, SAMPLE_MODEL, { onRender });
     const frame = root.querySelector("iframe")!;
-    expect(frame.title).toBe(SAMPLE_MODEL.descriptor.title);
-    expect(frame.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
-    expect(frame.referrerPolicy).toBe("no-referrer");
-    expect(frame.srcdoc).toContain("<h1>Home</h1>");
-
-    // Ignore non-left pointerdown, pointermove while idle, and tiny jitter (< 4px)
-    anchorBtn.dispatchEvent(
-      new MouseEvent("pointerdown", { button: 2, clientX: 700, clientY: 500 }),
-    );
-    window.dispatchEvent(
-      new MouseEvent("pointermove", { clientX: 10, clientY: 10 }),
-    );
-    expect(dock.classList.contains("is-dragging")).toBe(false);
-
-    anchorBtn.setPointerCapture = vi.fn();
-    anchorBtn.releasePointerCapture = vi.fn();
-    anchorBtn.dispatchEvent(
-      new MouseEvent("pointerdown", { button: 0, clientX: 700, clientY: 500 }),
-    );
-    window.dispatchEvent(
-      new MouseEvent("pointermove", { clientX: 701, clientY: 501 }),
-    );
-    expect(dock.classList.contains("is-dragging")).toBe(false);
-    // Drag floating dock across viewport and verify side flip + click suppression
-    window.dispatchEvent(
-      new MouseEvent("pointermove", { clientX: 100, clientY: 80 }),
-    );
-    expect(dock.classList.contains("is-dragging")).toBe(true);
-    expect(dock.getAttribute("data-side")).toBe("left");
-    expect(dock.getAttribute("data-vside")).toBe("top");
-    window.dispatchEvent(new MouseEvent("pointerup"));
-    window.dispatchEvent(new MouseEvent("pointerup"));
-    expect(dock.classList.contains("is-dragging")).toBe(false);
-    // Click right after drag does not toggle inspect mode
-    anchorBtn.click();
-    expect(dock.getAttribute("data-mode")).toBe("normal");
-    // Fresh click toggles inspect mode on anchor
-    anchorBtn.click();
-    expect(dock.getAttribute("data-mode")).toBe("inspect");
-    window.dispatchEvent(new Event("resize"));
-
-    // Ignore messages from other sources or invalid payloads
-    window.dispatchEvent(
-      new MessageEvent("message", {
-        data: { type: "ipab-web-app:navigate", path: "web/pages/about.html" },
-        source: window,
-      }),
-    );
-    window.dispatchEvent(
-      new MessageEvent("message", {
-        data: { type: "other" },
-        source: frame.contentWindow,
-      }),
-    );
-    window.dispatchEvent(
-      new MessageEvent("message", {
-        data: { type: "ipab-web-app:navigate", path: "web/missing.html" },
-        source: frame.contentWindow,
-      }),
-    );
-    expect(dock.getAttribute("data-page")).toBe("web/index.html");
-
-    // Navigate when message comes from the iframe's contentWindow
-    window.dispatchEvent(
-      new MessageEvent("message", {
-        data: { type: "ipab-web-app:navigate", path: "web/pages/about.html" },
-        source: frame.contentWindow,
-      }),
-    );
-    expect(dock.getAttribute("data-page")).toBe("web/pages/about.html");
-    expect(frame.srcdoc).toContain("<h1>About</h1>");
-
-    // Reload refreshes current page
-    frame.srcdoc = "";
-    root.querySelector<HTMLButtonElement>(".reload-btn")!.click();
-    expect(frame.srcdoc).toContain("<h1>About</h1>");
-
-    // Update falls back to entry if current page disappears
-    mounted.update({
-      ...SAMPLE_MODEL,
-      assets: [SAMPLE_MODEL.assets[0]!],
-    });
-    expect(dock.getAttribute("data-page")).toBe("web/index.html");
-
-    mounted.dispose();
+    const stage = root.querySelector<HTMLElement>(".web-app-stage")!;
+    const navigate = (
+      path: string,
+      source: Window | null = frame.contentWindow,
+    ) => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: { type: "ipab-web-app:navigate", path },
+          source,
+        }),
+      );
+    };
+    try {
+      expect(frame.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
+      expect(frame.referrerPolicy).toBe("no-referrer");
+      expect(root.querySelector("strong")?.textContent).toBe(
+        SAMPLE_MODEL.descriptor.title,
+      );
+      expect(root.querySelector("script")).toBeNull();
+      expect(frame.srcdoc).toContain("<h1>Home</h1>");
+      navigate("web/pages/about.html", window);
+      navigate("web/missing.html");
+      navigate("web/index.js");
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: null,
+          source: frame.contentWindow,
+        }),
+      );
+      expect(stage.dataset.ipabTarget).toBe("web-app:stage:web/index.html");
+      navigate("web/pages/about.html");
+      expect(frame.srcdoc).toContain("<h1>About</h1>");
+      expect(stage.dataset.ipabTarget).toBe(
+        "web-app:stage:web/pages/about.html",
+      );
+      frame.srcdoc = "";
+      root.querySelector("button")!.click();
+      expect(frame.srcdoc).toContain("<h1>About</h1>");
+      mounted.update({ ...SAMPLE_MODEL, assets: [SAMPLE_MODEL.assets[0]!] });
+      expect(frame.srcdoc).toContain("<h1>Home</h1>");
+      expect(onRender).toHaveBeenCalledTimes(4);
+    } finally {
+      mounted.dispose();
+    }
     expect(root.childElementCount).toBe(0);
   });
 
-  it("handles Select mode, element/text selections, Clear, and syncs model context", async () => {
+  it("syncs human citations and Agent directives, preserves iframe state, and disposes selection", async () => {
     const root = document.createElement("main");
-    let stateListener: ((next: { model: WebAppModel }) => void) | undefined;
-    let hostListener: ((context: McpAppHostContext) => void) | undefined;
-    const scheduleModelContext = vi.fn(() => Promise.resolve());
-
-    const runtime = {
-      current: { model: SAMPLE_MODEL, meta: { status: "open" } },
-      hostContext: { theme: "dark" },
-      scheduleModelContext,
-      subscribe: vi.fn((fn: (next: { model: WebAppModel }) => void) => {
-        stateListener = fn;
-        return () => {};
-      }),
-      subscribeHostContext: vi.fn(
-        (fn: (context: McpAppHostContext) => void) => {
-          hostListener = fn;
-          return () => {};
-        },
-      ),
-    } as unknown as ViewerViewRuntime<WebAppModel>;
-
+    document.body.append(root);
+    const { runtime, emit, listeners, hostListeners, scheduleModelContext } =
+      createRuntime();
     const unmount = mountWebAppView(root, runtime);
+    expect(unmount).toBeTypeOf("function");
+    const selection = selectionState.current!;
+    const syncDom = vi.spyOn(selection, "syncDom");
+    const dispose = vi.spyOn(selection, "dispose");
+    const stage = root.querySelector<HTMLElement>(".web-app-stage")!;
+    const title = root.querySelector<HTMLElement>("strong")!;
     const frame = root.querySelector("iframe")!;
-    const dock = root.querySelector<HTMLElement>(".floating-dock")!;
-    const selectBtn = root.querySelector<HTMLButtonElement>(".select-btn")!;
-    const resendBtn = root.querySelector<HTMLButtonElement>(".resend-btn")!;
-    const clearBtn = root.querySelector<HTMLButtonElement>(".clear-btn")!;
-    const badge = root.querySelector<HTMLElement>(".dock-badge")!;
-
-    expect(
-      root.querySelector(".web-app-shell")?.getAttribute("data-theme"),
-    ).toBe("dark");
-    hostListener!({ theme: "" });
-    expect(
-      root.querySelector(".web-app-shell")?.getAttribute("data-theme"),
-    ).toBe("light");
-
-    // Toggle select mode on and receive select-mode=false from frame
-    selectBtn.click();
-    expect(dock.getAttribute("data-mode")).toBe("inspect");
-    expect(selectBtn.getAttribute("aria-pressed")).toBe("true");
-    window.dispatchEvent(
-      new MessageEvent("message", {
-        data: { type: "ipab-web-app:select-mode", enabled: false },
-        source: frame.contentWindow,
-      }),
+    const shell = root.querySelector<HTMLElement>(".web-app-shell")!;
+    const shadow = document.querySelector(
+      "[data-ipab-selection-host]",
+    )!.shadowRoot!;
+    const rect = new DOMRect(0, 60, 800, 500);
+    vi.spyOn(stage, "getBoundingClientRect").mockReturnValue(rect);
+    vi.spyOn(title, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 100, 40),
     );
-    expect(dock.getAttribute("data-mode")).toBe("normal");
-    expect(selectBtn.getAttribute("aria-pressed")).toBe("false");
+    const scroll = vi.fn();
+    stage.scrollIntoView = scroll;
+    try {
+      const [selectionRuntime, options] =
+        vi.mocked(mountViewerSelection).mock.calls[0]!;
+      expect(selectionRuntime).toBe(runtime);
+      expect(options.strategy).toMatchObject({ type: "dom", root });
+      expect(options.position).toBe("bottom-right");
+      expect(options.zIndex).toEqual({ overlay: 20, dock: 30 });
+      for (const node of root.querySelectorAll<HTMLElement>(
+        "[data-ipab-target]",
+      )) {
+        expect(node.dataset.ipabLabel).toBeTruthy();
+        expect(node.dataset.ipabKind).toBeTruthy();
+        expect(node.dataset.ipabExcerpt).toBeTruthy();
+      }
+      expect(shell.dataset.theme).toBe("dark");
+      for (const listener of hostListeners) listener({ theme: "" });
+      expect(shell.dataset.theme).toBe("light");
+      expect(root.querySelector('[role="status"]')?.textContent).toBe(
+        `Revision 0 · Clean · Confirmed ${CID}`,
+      );
 
-    // Invalid selection payload is ignored
-    window.dispatchEvent(
-      new MessageEvent("message", {
-        data: { type: "ipab-web-app:selections", selections: [{ bad: true }] },
-        source: frame.contentWindow,
-      }),
-    );
-    expect(badge.hidden).toBe(true);
-    expect(resendBtn.hidden).toBe(true);
+      shadow
+        .querySelector<HTMLButtonElement>('[data-action="toggle-panel"]')!
+        .click();
+      expect(shell.dataset.picking).toBe("true");
+      title.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, cancelable: true }),
+      );
+      stage.dispatchEvent(
+        new MouseEvent("click", { bubbles: true, cancelable: true }),
+      );
+      expect(selection.getSnapshot().items.map(({ ref }) => ref)).toEqual([
+        1, 2,
+      ]);
+      expect(JSON.stringify(scheduleModelContext.mock.calls)).toContain("[1]");
+      expect(JSON.stringify(scheduleModelContext.mock.calls)).toContain("[2]");
+      expect(JSON.stringify(scheduleModelContext.mock.calls)).toContain(
+        "web-app:stage:web/index.html",
+      );
 
-    // Multiple selections update badge, show resend/clear buttons, and sync N independent bubbles
-    const longText = "a".repeat(60);
-    window.dispatchEvent(
-      new MessageEvent("message", {
-        data: {
-          type: "ipab-web-app:selections",
-          selections: [
-            {
-              id: "sel-1",
-              kind: "element",
-              pagePath: "web/index.html",
-              selector: "button#increment",
-              tag: "button",
-              text: longText,
-              htmlExcerpt: '<button id="increment">Add one</button>',
-              rect: { x: 10, y: 20, width: 100, height: 32 },
-            },
-            {
-              id: "sel-2",
-              kind: "element",
-              pagePath: "web/index.html",
-              selector: "img",
-              tag: "img",
-              text: "",
-              htmlExcerpt: "",
-              rect: { x: 0, y: 0, width: 40, height: 40 },
-            },
-          ],
+      // Citation-only and metadata updates must not reset author-page JS state.
+      frame.srcdoc = "<p>Live page state</p>";
+      emit({
+        ...runtime.current,
+        meta: { ...runtime.current.meta, revision: 2, dirty: true },
+      });
+      expect(frame.srcdoc).toBe("<p>Live page state</p>");
+      expect(root.querySelector('[role="status"]')?.textContent).toContain(
+        "Revision 2 · Dirty",
+      );
+      shadow
+        .querySelector<HTMLButtonElement>('[data-action="toggle-panel"]')!
+        .click();
+      expect(shell.dataset.picking).toBe("false");
+      expect(shadow.querySelector<HTMLElement>(".panel")!.hidden).toBe(true);
+      const region = {
+        x: 0.1,
+        y: 0.2,
+        width: 0.3,
+        height: 0.4,
+        unit: "ratio" as const,
+      };
+      emit({
+        ...runtime.current,
+        meta: {
+          ...runtime.current.meta,
+          citations: {
+            seq: 1,
+            citations: [{ locator: stage.dataset.ipabTarget!, ref: 2, region }],
+            panelOpen: true,
+            picking: true,
+            focus: 2,
+          },
         },
-        source: frame.contentWindow,
-      }),
-    );
-    expect(badge.hidden).toBe(false);
-    expect(badge.textContent).toBe("2");
-    expect(resendBtn.hidden).toBe(false);
-    expect(clearBtn.hidden).toBe(false);
-    expect(scheduleModelContext).toHaveBeenLastCalledWith({
-      content: [
-        {
-          type: "text",
-          text: expect.stringMatching(
-            /^#1 button#increment "a{25}\.\.\."\nApp: <script>Not HTML<\/script>/,
-          ) as unknown,
+      });
+      expect(selection.getSnapshot()).toMatchObject({
+        expanded: true,
+        picking: true,
+        items: [{ ref: 2, locator: stage.dataset.ipabTarget, region }],
+      });
+      expect(shadow.querySelector<HTMLElement>(".panel")!.hidden).toBe(false);
+      expect(shell.dataset.picking).toBe("true");
+      expect(shadow.querySelector('[data-focused="true"]')).not.toBeNull();
+      expect(scroll).toHaveBeenCalled();
+      const box = shadow.querySelector<HTMLElement>(".box-selected")!;
+      expect([
+        box.style.left,
+        box.style.top,
+        box.style.width,
+        box.style.height,
+      ]).toEqual(["80px", "160px", "240px", "200px"]);
+      expect(frame.srcdoc).toBe("<p>Live page state</p>");
+      expect(syncDom).toHaveBeenCalled();
+
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: { type: "ipab-web-app:navigate", path: "web/pages/about.html" },
+          source: frame.contentWindow,
+        }),
+      );
+      expect(selection.getSnapshot().items).toEqual([]);
+      expect(syncDom).toHaveBeenCalled();
+      emit({
+        model: { ...SAMPLE_MODEL, bundleCid: "next-bundle" },
+        meta: {
+          ...runtime.current.meta,
+          confirmedCid: "next-bundle",
+          dirty: false,
+          bundle: { cid: "next-bundle", typeCid: CID },
         },
-        {
-          type: "text",
-          text: expect.stringMatching(
-            /^#2 img\nApp: <script>Not HTML<\/script>/,
-          ) as unknown,
-        },
-      ],
-    });
-
-    // Leaving iframe notifies child frame to hide hover shading
-    frame.dispatchEvent(new MouseEvent("mouseleave"));
-
-    // Force-resending from either the dock button or overlay pill clears then re-pushes context
-    scheduleModelContext.mockClear();
-    resendBtn.click();
-    await Promise.resolve();
-    expect(scheduleModelContext).toHaveBeenNthCalledWith(1, null, {
-      debounceMs: 0,
-    });
-    expect(scheduleModelContext).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        content: expect.arrayContaining([
-          expect.objectContaining({ type: "text" }),
-        ]) as unknown,
-      }),
-      { debounceMs: 0 },
-    );
-
-    scheduleModelContext.mockClear();
-    window.dispatchEvent(
-      new MessageEvent("message", {
-        data: { type: "ipab-web-app:resend-selections" },
-        source: frame.contentWindow,
-      }),
-    );
-    await Promise.resolve();
-    expect(scheduleModelContext).toHaveBeenNthCalledWith(1, null, {
-      debounceMs: 0,
-    });
-    expect(scheduleModelContext).toHaveBeenCalledTimes(2);
-
-    // Clear button resets all selections and sends null model context
-    clearBtn.click();
-    expect(badge.hidden).toBe(true);
-    expect(resendBtn.hidden).toBe(true);
-    expect(clearBtn.hidden).toBe(true);
-    expect(scheduleModelContext).toHaveBeenLastCalledWith(null);
-
-    // Reload clears active selections
-    window.dispatchEvent(
-      new MessageEvent("message", {
-        data: {
-          type: "ipab-web-app:selections",
-          selections: [
-            {
-              id: "sel-3",
-              kind: "text",
-              pagePath: "web/index.html",
-              selector: "p",
-              tag: "p",
-              text: "Hello",
-              htmlExcerpt: "<p>Hello</p>",
-              rect: { x: 0, y: 0, width: 80, height: 20 },
-            },
-          ],
-        },
-        source: frame.contentWindow,
-      }),
-    );
-    root.querySelector<HTMLButtonElement>(".reload-btn")!.click();
-    expect(badge.hidden).toBe(true);
-    expect(scheduleModelContext).toHaveBeenLastCalledWith(null);
-
-    stateListener!({ model: SAMPLE_MODEL });
-    if (typeof unmount === "function") unmount();
+      });
+      expect(stage.dataset.ipabTarget).toBe("web-app:stage:web/index.html");
+      expect(root.querySelector('[role="status"]')?.textContent).toContain(
+        "Clean · Confirmed next-bundle",
+      );
+      expect(frame.srcdoc).toContain("<h1>Home</h1>");
+      await Promise.resolve();
+    } finally {
+      if (typeof unmount === "function") unmount();
+    }
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(listeners.size).toBe(0);
+    expect(hostListeners.size).toBe(0);
+    expect(document.querySelector("[data-ipab-selection-host]")).toBeNull();
     expect(root.childElementCount).toBe(0);
+  });
 
+  it("boots the SDK viewer with appInfo, container, mount and host options", async () => {
+    const root = document.createElement("main");
     const dispose = vi.fn();
-    const boot = vi.fn(() => Promise.resolve({ dispose }));
-    const booted = await bootWebApp(root, {
-      boot: boot as unknown as Parameters<typeof bootWebApp>[1] extends infer O
-        ? O extends { boot?: infer B }
-          ? NonNullable<B>
-          : never
-        : never,
+    vi.mocked(bootViewer).mockResolvedValue({ dispose });
+    const booted = await bootWebApp(root, { window, document });
+    expect(bootViewer).toHaveBeenCalledWith({
+      appInfo: { name: "ipab-web-app", version: "0.0.0" },
+      container: root,
+      mount: mountWebAppView,
       window,
       document,
     });
-    expect(boot).toHaveBeenCalledOnce();
     booted.dispose();
     expect(dispose).toHaveBeenCalledOnce();
+    const boot: typeof bootViewer = vi.fn(() => Promise.resolve({ dispose }));
+    await bootWebApp(root, { boot });
+    expect(boot).toHaveBeenCalledOnce();
   });
 });

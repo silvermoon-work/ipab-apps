@@ -2,7 +2,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import type { OpenBundleReader } from "@ipab/open-sdk";
+import type { ViewerBundleReader } from "@ipab/viewer-sdk";
 import { templateBundleType } from "../src/server/app.js";
 import { loadTemplateBundle } from "../src/server/load.js";
 import { canonicalTemplateSchemaCid } from "../src/shared/model.js";
@@ -38,8 +38,8 @@ function streamOf(bytes: Uint8Array | string): ReadableStream<Uint8Array> {
 
 function makeBundle(
   files: Record<string, Uint8Array | string>,
-  overrides: Partial<OpenBundleReader["manifest"]> = {},
-): OpenBundleReader {
+  overrides: Partial<ViewerBundleReader["manifest"]> = {},
+): ViewerBundleReader {
   return {
     cid: SAMPLE_CID,
     typeCid: canonicalTemplateSchemaCid,
@@ -77,13 +77,13 @@ async function listRecursive(dir: string, prefix = ""): Promise<string[]> {
   return out;
 }
 
-describe("template-viewer OpenBundleReader loader", { tags: ["unit"] }, () => {
+describe("template ViewerBundleReader loader", { tags: ["unit"] }, () => {
   it("loads the real node template including .liquid and static files", async () => {
     const nodeTemplate = fileURLToPath(
       new URL("./fixtures/node", import.meta.url),
     );
     const allFiles = await listRecursive(nodeTemplate);
-    const bundle: OpenBundleReader = {
+    const bundle: ViewerBundleReader = {
       cid: SAMPLE_CID,
       typeCid: canonicalTemplateSchemaCid,
       type: structuredClone(templateBundleType),

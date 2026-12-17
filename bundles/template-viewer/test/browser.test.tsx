@@ -6,9 +6,10 @@ import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   McpAppHostContext,
-  ViewerViewRuntime,
-  ViewerViewState,
-} from "@ipab/open-sdk/viewer/view";
+  ViewerRuntime,
+  ViewerSessionState,
+  ViewerSessionMeta,
+} from "@ipab/viewer-sdk/view";
 import {
   canonicalTemplateSchemaCid,
   type TemplateBundleViewData,
@@ -122,9 +123,15 @@ function fakeViewerRuntime(
   initialModel: TemplateBundleViewData,
   initialHostContext: McpAppHostContext = {},
 ) {
-  let state: ViewerViewState<TemplateBundleViewData> = {
+  let state: ViewerSessionState<TemplateBundleViewData> = {
     model: initialModel,
     meta: {
+      revision: 0,
+      confirmedCid: initialModel.cid ?? "bafytemplate",
+      dirty: false,
+      readOnly: true,
+      target: null,
+      pendingDraft: null,
       status: "open",
       bundle: {
         cid: initialModel.cid ?? "bafytemplate",
@@ -135,11 +142,14 @@ function fakeViewerRuntime(
   };
   let hostContext: McpAppHostContext = { ...initialHostContext };
   const stateListeners = new Set<
-    (next: ViewerViewState<TemplateBundleViewData>) => void
+    (next: ViewerSessionState<TemplateBundleViewData>) => void
   >();
   const hostListeners = new Set<(next: McpAppHostContext) => void>();
+  const scheduleModelContext = vi
+    .fn<ViewerRuntime<TemplateBundleViewData>["scheduleModelContext"]>()
+    .mockResolvedValue(undefined);
 
-  const runtime: ViewerViewRuntime<TemplateBundleViewData> = {
+  const runtime: ViewerRuntime<TemplateBundleViewData> = {
     get current() {
       return state;
     },
@@ -158,7 +168,8 @@ function fakeViewerRuntime(
         hostListeners.delete(listener);
       };
     },
-    scheduleModelContext: vi.fn().mockResolvedValue(undefined),
+    scheduleModelContext,
+    sendMessage: vi.fn().mockResolvedValue(undefined),
     createEmbeddedSessionHostBridge: vi.fn(),
     query: vi.fn(),
     close: vi.fn().mockResolvedValue(undefined),
@@ -166,10 +177,12 @@ function fakeViewerRuntime(
 
   return {
     runtime,
-    emitState(nextModel: unknown) {
+    scheduleModelContext,
+    emitState(nextModel: unknown, meta: Partial<ViewerSessionMeta> = {}) {
       state = {
         ...state,
         model: nextModel as TemplateBundleViewData,
+        meta: { ...state.meta, ...meta },
       };
       for (const listener of [...stateListeners]) {
         listener(state);
@@ -185,6 +198,182 @@ function fakeViewerRuntime(
 }
 
 describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
+  it("shares human citations, applies Agent directives, and clears on bundle replacement", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(10, 20, 200, 80),
+    );
+    const container = document.createElement("div");
+    document.body.append(container);
+    const harness = fakeViewerRuntime(fixture);
+    await act(async () => {
+      disposeView = mountTemplateView(container, harness.runtime) || undefined;
+      await Promise.resolve();
+    });
+    const host = document.querySelector("[data-ipab-selection-host]")!;
+    const shadow = host.shadowRoot!;
+    const panel = shadow.querySelector<HTMLElement>(".panel")!;
+    const overview = container.querySelector<HTMLElement>(
+      '[data-ipab-target="template:overview"]',
+    )!;
+    const parameter = container.querySelector<HTMLElement>(
+      '[data-ipab-target="parameter:name"]',
+    )!;
+    const scrollIntoView = vi.fn();
+    parameter.scrollIntoView = scrollIntoView;
+
+    act(() => {
+      shadow.querySelector<HTMLButtonElement>(".fab")!.click();
+      overview.click();
+      parameter.click();
+    });
+    expect(panel.hidden).toBe(false);
+    expect(
+      [...shadow.querySelectorAll(".box-ref-badge")].map(
+        (node) => node.textContent,
+      ),
+    ).toEqual(["[1]", "[2]"]);
+    expect(
+      harness.scheduleModelContext.mock.lastCall?.[0]?.structuredContent,
+    ).toMatchObject({
+      revision: 0,
+      bundleCid: "bafytemplate",
+      citations: [
+        { ref: 1, locator: "template:overview" },
+        { ref: 2, locator: "parameter:name" },
+      ],
+    });
+
+    act(() => {
+      shadow.querySelector<HTMLButtonElement>('[data-action="close"]')!.click();
+      harness.emitState(fixture, {
+        citations: {
+          seq: 1,
+          citations: [
+            { locator: "template:overview", ref: 1 },
+            { locator: "parameter:name", ref: 2 },
+          ],
+          panelOpen: true,
+          picking: true,
+          focus: 2,
+        },
+      });
+    });
+    expect(panel.hidden).toBe(false);
+    expect(shadow.querySelector(".fab")?.getAttribute("data-picking")).toBe(
+      "true",
+    );
+    expect(
+      shadow
+        .querySelector('[data-locator="parameter:name"]')
+        ?.getAttribute("data-focused"),
+    ).toBe("true");
+    expect(scrollIntoView).toHaveBeenCalledWith({
+      behavior: "smooth",
+      block: "center",
+    });
+    expect(shadow.querySelectorAll(".box-selected")).toHaveLength(2);
+    expect(shadow.querySelector(".box-pulse")).not.toBeNull();
+    expect(harness.runtime.current.meta).toMatchObject({
+      revision: 0,
+      dirty: false,
+    });
+
+    const next = { ...fixture, cid: "bafynext", title: "Next template" };
+    act(() => {
+      harness.emitState(next, {
+        revision: 1,
+        confirmedCid: "bafynext",
+        bundle: { ...harness.runtime.current.meta.bundle, cid: "bafynext" },
+        citations: null,
+      });
+    });
+    expect(container.querySelector(".tv-title")?.textContent).toBe(next.title);
+    expect(
+      container.querySelector('[aria-label="Session state"]')?.textContent,
+    ).toBe("Revision1DirtyNoConfirmed CIDbafynext");
+    expect(shadow.querySelectorAll(".item")).toHaveLength(0);
+    expect(harness.scheduleModelContext.mock.lastCall?.[0]).toBeNull();
+    act(() => {
+      disposeView?.();
+      disposeView = undefined;
+    });
+    expect(document.querySelector("[data-ipab-selection-host]")).toBeNull();
+    const contextCalls = harness.scheduleModelContext.mock.calls.length;
+    act(() => {
+      harness.emitState(fixture);
+      overview.click();
+    });
+    expect(harness.scheduleModelContext).toHaveBeenCalledTimes(contextCalls);
+  });
+
+  it("annotates semantic targets and refreshes citations after local React rendering", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const harness = fakeViewerRuntime(fixture);
+    await act(async () => {
+      disposeView = mountTemplateView(container, harness.runtime) || undefined;
+      await Promise.resolve();
+    });
+    for (const locator of [
+      "template:overview",
+      "template:metadata",
+      "parameter:name",
+      "file:package.json",
+      "preview:package.json",
+      "rendered:package.json",
+    ]) {
+      const target = container.querySelector(
+        `[data-ipab-target="${locator}"]`,
+      )!;
+      expect(target).not.toBeNull();
+      for (const attribute of ["label", "kind", "excerpt"]) {
+        expect(target.getAttribute(`data-ipab-${attribute}`)).toBeTruthy();
+      }
+    }
+    act(() => {
+      findButton("Split").click();
+    });
+    expect(
+      container
+        .querySelector('[data-ipab-target="source:package.json"]')
+        ?.getAttribute("data-ipab-excerpt"),
+    ).toContain("{{ name | json }}");
+    act(() => {
+      harness.emitState(fixture, {
+        citations: {
+          seq: 1,
+          citations: [{ locator: "rendered:package.json" }],
+          panelOpen: true,
+          picking: false,
+          scroll: false,
+        },
+      });
+    });
+    const input = container.querySelector<HTMLInputElement>("#param-name")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )!.set!.call(input, "citation-demo");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(
+      harness.scheduleModelContext.mock.lastCall?.[0]?.structuredContent,
+    ).toMatchObject({
+      citations: [
+        {
+          locator: "rendered:package.json",
+          excerpt: '{"name":"citation-demo","desc":"","enabled":true}',
+        },
+      ],
+    });
+    expect(harness.runtime.current.meta.dirty).toBe(false);
+    act(() => {
+      findButton("Source").click();
+    });
+    expect(harness.scheduleModelContext.mock.lastCall?.[0]).toBeNull();
+  });
+
   it.each(["light", "dark"] as const)(
     "applies the %s host palette and updates computed theme styles",
     async (initialTheme) => {
@@ -277,7 +466,7 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
     ).toBe("dark");
   });
 
-  it("handles invalid initial model and boots via bootViewerView handshake", async () => {
+  it("handles invalid initial model and boots via bootViewer handshake", async () => {
     const container = document.createElement("div");
     document.body.append(container);
     const invalidHarness = fakeViewerRuntime({} as TemplateBundleViewData);
@@ -295,7 +484,7 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
       await Promise.resolve();
     });
 
-    // Full bootViewerView protocol handshake with fake host window
+    // Full bootViewer protocol handshake with fake host window
     const listeners = new Set<(event: MessageEvent) => void>();
     const posted: Array<Record<string, unknown>> = [];
     const parentTarget = {
@@ -323,6 +512,12 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
                 structuredContent: {
                   model: fixture,
                   meta: {
+                    revision: 0,
+                    confirmedCid: "bafytemplate",
+                    dirty: false,
+                    readOnly: true,
+                    target: null,
+                    pendingDraft: null,
                     status: "open",
                     bundle: {
                       cid: "bafytemplate",
@@ -797,7 +992,7 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
     ).toContain("src/app/index.ts");
   });
 
-  it("renders startup errors when bootViewerView rejects", async () => {
+  it("renders startup errors when bootViewer rejects", async () => {
     const container = document.createElement("div");
     document.body.append(container);
 

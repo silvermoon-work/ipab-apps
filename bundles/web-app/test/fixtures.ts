@@ -1,5 +1,5 @@
 import { encodeSchema } from "@ipab/bundle/data";
-import type { OpenBundleReader } from "@ipab/open-sdk";
+import type { ViewerBundleReader } from "@ipab/viewer-sdk";
 import webAppType from "../content/.bundle-type.json" with { type: "json" };
 
 export const CID =
@@ -21,7 +21,7 @@ export function streamOf(
 
 export async function makeBundle(
   files: Record<string, string | Uint8Array> = {},
-): Promise<OpenBundleReader> {
+): Promise<ViewerBundleReader> {
   const data: Record<string, string | Uint8Array> = {
     "app.yaml": descriptor,
     "web/index.html": "<!doctype html><h1>Demo</h1>",

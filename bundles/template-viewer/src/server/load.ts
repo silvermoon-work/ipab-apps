@@ -1,5 +1,5 @@
 import { parseData } from "@ipab/bundle/data";
-import { readOpenFile, type OpenBundleReader } from "@ipab/open-sdk/viewer";
+import { readViewerFile, type ViewerBundleReader } from "@ipab/viewer-sdk";
 import {
   assertUniqueOutputPaths,
   canonicalTemplateSchemaCid,
@@ -22,7 +22,7 @@ function decodeTextIfPossible(bytes: Uint8Array): string | null {
 }
 
 export async function loadTemplateBundle(
-  bundle: OpenBundleReader,
+  bundle: ViewerBundleReader,
   options: { readonly signal?: AbortSignal } = {},
 ): Promise<TemplateBundleViewData> {
   const signal = options.signal ?? new AbortController().signal;
@@ -30,7 +30,7 @@ export async function loadTemplateBundle(
   const readOptions = { signal };
 
   const entryStream = await bundle.readFile(bundle.manifest.entry, readOptions);
-  const entryBytes = await readOpenFile(entryStream, maxFileBytes, signal);
+  const entryBytes = await readViewerFile(entryStream, maxFileBytes, signal);
   signal.throwIfAborted();
   const raw = parseData(entryBytes, bundle.type.contentType);
   const definition = parseTemplateDefinition(raw);
@@ -55,7 +55,7 @@ export async function loadTemplateBundle(
 
   for (const item of mapped) {
     signal.throwIfAborted();
-    const rawBytes = await readOpenFile(
+    const rawBytes = await readViewerFile(
       await bundle.readFile(item.sourcePath, readOptions),
       maxFileBytes,
       signal,

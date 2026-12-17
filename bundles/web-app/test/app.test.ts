@@ -1,8 +1,9 @@
-import { createOpenSession, type OpenStorage } from "@ipab/open-sdk";
 import {
+  createViewerSession,
   createViewerMcpServer,
   MCP_APPS_MIME_TYPE,
-} from "@ipab/open-sdk/mcp-apps";
+  type ViewerStorage,
+} from "@ipab/viewer-sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it, vi } from "vitest";
@@ -22,13 +23,19 @@ describe("Web App read-only Viewer MCP contract", { tags: ["unit"] }, () => {
     expect(declared).toHaveLength(1);
 
     const bundle = await makeBundle();
-    const storage: OpenStorage = {
-      open: () => Promise.resolve(bundle),
-      save: () => Promise.reject(new Error("Read-only viewer must not save")),
-      submit: () => Promise.resolve(),
+    const nextCid =
+      "bafybeidpkf35q7n4zbu4fsmln3s2sifwb6ergcv5mtrbeiomcthjaaj4xm";
+    const save = vi.fn(() =>
+      Promise.reject(new Error("Read-only viewer must not save")),
+    );
+    const submit = vi.fn(() => Promise.resolve());
+    const storage: ViewerStorage = {
+      open: (cid) => Promise.resolve({ ...bundle, cid }),
+      save,
+      submit,
     };
-    const session = await createOpenSession({
-      editor: webAppViewer,
+    const session = await createViewerSession({
+      viewer: webAppViewer,
       bundleCid: CID,
       storage,
       readOnly: true,
@@ -54,11 +61,17 @@ describe("Web App read-only Viewer MCP contract", { tags: ["unit"] }, () => {
       expect(tools.map((tool) => tool.name)).toEqual([
         "show_web_app",
         "read_descriptor",
+        "load_bundle",
+        "set_citations",
         "session_state",
         "close",
+        "session_suspend",
       ]);
 
       for (const name of ["show_web_app", "read_descriptor"]) {
+        expect(
+          tools.find((tool) => tool.name === name)?.annotations?.readOnlyHint,
+        ).toBe(true);
         const result = await client.callTool({ name, arguments: {} });
         expect(result.isError).not.toBe(true);
         expect(result.structuredContent).toMatchObject({
@@ -81,6 +94,42 @@ describe("Web App read-only Viewer MCP contract", { tags: ["unit"] }, () => {
       });
 
       await expect(session.save()).rejects.toThrow();
+      expect(save).not.toHaveBeenCalled();
+
+      const citations = [
+        {
+          locator: "web-app:stage:web/index.html",
+          ref: 2,
+          region: { x: 0.1, y: 0.2, width: 0.3, height: 0.4, unit: "ratio" },
+        },
+      ];
+      const annotated = await client.callTool({
+        name: "set_citations",
+        arguments: { citations, panelOpen: true, picking: true, focus: 2 },
+      });
+      expect(annotated.isError).not.toBe(true);
+      expect(session.state().meta).toMatchObject({
+        revision: 0,
+        dirty: false,
+        citations: { citations, panelOpen: true, picking: true, focus: 2 },
+      });
+      const loaded = await client.callTool({
+        name: "load_bundle",
+        arguments: { bundleCid: nextCid },
+      });
+      expect(loaded.isError).not.toBe(true);
+      expect(session.state()).toMatchObject({
+        model: { bundleCid: nextCid },
+        meta: {
+          revision: 1,
+          confirmedCid: nextCid,
+          dirty: false,
+          readOnly: true,
+        },
+      });
+      const closed = await client.callTool({ name: "close", arguments: {} });
+      expect(closed.isError).not.toBe(true);
+      expect(submit).toHaveBeenCalledWith(nextCid, expect.anything());
     } finally {
       await client.close();
       await server.close();

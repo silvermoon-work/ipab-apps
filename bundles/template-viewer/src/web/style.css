@@ -92,6 +92,11 @@ body {
   margin: 0 auto;
 }
 
+.tv-session {
+  padding: 12px 20px;
+  overflow-wrap: anywhere;
+}
+
 .tv-header {
   background: var(--tv-surface);
   border: 1px solid var(--tv-border);

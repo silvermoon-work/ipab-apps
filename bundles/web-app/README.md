@@ -82,9 +82,9 @@ is involved.
 
 ## Runtime and isolation
 
-- Built purely on `@ipab/open-sdk/viewer` and `@ipab/open-sdk/viewer/view` over
-  the zero-port `ipab.mcp` channel. Requires no core CLI/Daemon changes and
-  opens no listening ports.
+- Built purely on `@ipab/viewer-sdk` and `@ipab/viewer-sdk/view` over the
+  zero-port `ipab.mcp` channel. Requires no core CLI/Daemon changes and opens no
+  listening ports.
 - Relative CSS, images, fonts, media, classic scripts, and static ES modules are
   resolved from the immutable Bundle and rendered into an isolated
   `sandbox="allow-scripts allow-forms"` `iframe` via `srcdoc` (opaque origin,
@@ -93,17 +93,24 @@ is involved.
   assets and forwards relative HTML link clicks to the container for page
   navigation. External network requests, arbitrary URLs, and host IPAB APIs are
   not exposed to the author page.
-- **Draggable floating glyph toolbar & inline selection overlays**: the page
-  fills the entire viewport while controls stay collapsed in a draggable
-  floating HUD glyph button (reflecting normal vs. active Inspect state plus a
-  selection count badge). Hovering expands glyph controls (**Inspect**,
-  **Resend**, **Clear**, **Reload**). Each selected block renders an inline
-  overlay pill (`#1`, `#2`, ...) with direct **Resend (`↻`)**, **Collapse to
-  bubble (`−`/`+`)**, and **Remove (`×`)** actions—collapsing hides the
-  highlight box so nested elements inside can still be selected cleanly. All
-  selected blocks sync as independent context items to the Agent via MCP Apps
-  `scheduleModelContext` (one bubble per selection, prefixed with `#1`, `#2`,
-  ...).
+- `bootViewer({ appInfo, container, mount })` starts the read-only view. A
+  sticky header displays the title, current page, Revision, Dirty/Clean and
+  Confirmed CID, with a concise **Reload** control. Citation-only and metadata
+  updates preserve the running iframe; loading another Bundle resets to its
+  entry.
+- `mountViewerSelection` supplies the bottom-right Citations dock and `[1]`,
+  `[2]` references, synchronized to the Agent through MCP Apps model context.
+  Header, title, page, status and stage expose all four `data-ipab-*`
+  attributes. `web-app:stage:WEB_PAGE_PATH` identifies the iframe stage; Agent
+  citations may attach a `region` (ratio or px coordinates relative to that
+  stage). The opaque iframe is deliberately not traversed: picking selects the
+  stage, not arbitrary elements inside the author page. This replaces the
+  previous custom in-frame selection toolbar without weakening the sandbox.
+  While picking, iframe pointer events are disabled so the stage can be
+  selected. Agent `set_citations` directives can replace highlights, expand the
+  panel, enable picking and focus a citation by locator or reference number.
+  Overlays (z-index 20) and dock (30) sit above the sticky header (10). DOM
+  changes call `syncDom()`; unmount disposes the controller.
 - Supported assets: HTML/HTM, JS/MJS, CSS, JSON, TXT, SVG, PNG, JPEG, GIF, WebP,
   AVIF, ICO, WOFF/WOFF2, TTF/OTF, MP3/WAV/OGG and MP4/WebM. Control files and
   unknown suffixes are excluded.
@@ -112,17 +119,17 @@ is involved.
   audio, video, fonts, JSON, text) are registered once with the Daemon and
   streamed directly via loopback `/ui/s/<token>/a/<mountId>/...` with HTTP
   `Range` (`206 Partial Content`) support—no Base64 inflation and no 256 KiB /
-  640 KiB cap on media files. HTML, CSS, and JS remain inlined so Inspect
-  overlays and multi-bubble selection keep working seamlessly. On older hosts
+  640 KiB cap on media files. HTML, CSS, and JS remain inlined. On older hosts
   without `ipab.static` (such as `@ipab/cli@0.1.0-rc.25`), the container
   automatically falls back to inline `data:` URIs.
 - Limits (inline code & fallback mode): descriptor 64 KiB, each inlined file 256
   KiB, total inlined files 640 KiB, at most 256 static files (within the 1 MiB
   `ipab.mcp` frame budget). Oversized inlined content is rejected rather than
   truncated.
-- Read-only Viewer tools are `show_web_app`, `read_descriptor`, `session_state`,
-  and `close`. Closing submits the original Content CID without modifying the
-  Bundle.
+- Read-only queries are `show_web_app` and `read_descriptor`. The SDK provides
+  `load_bundle`, `set_citations`, `session_state`, `close` and
+  `session_suspend`; there are no write operators or save codec. Closing submits
+  the currently confirmed Content CID without modifying the Bundle.
 
 The page can run browser JavaScript, but this is not a general-purpose secure
 code execution service: only open content you intend to run. Content never

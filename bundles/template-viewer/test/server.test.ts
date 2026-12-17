@@ -1,21 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { encodeSchema } from "@ipab/bundle/data";
 import {
-  createOpenSession,
-  type OpenBundleReader,
-  type OpenStorage,
-} from "@ipab/open-sdk";
-import {
+  createViewerSession,
+  type ViewerBundleReader,
+  type ViewerStorage,
   createViewerMcpServer,
   IPAB_MCP_CHANNEL_NAME,
   MCP_APPS_MIME_TYPE,
-} from "@ipab/open-sdk/mcp-apps";
-import {
   runViewer,
-  type OpenHostContext,
+  type ViewerHostContext,
   type ShutdownRequest,
-} from "@ipab/open-sdk/viewer";
-import type * as OpenSdkViewer from "@ipab/open-sdk/viewer";
+} from "@ipab/viewer-sdk";
+import type * as ViewerSdk from "@ipab/viewer-sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
@@ -30,7 +26,7 @@ import {
   VIEWER_RESOURCE_URI,
 } from "../src/server/app.js";
 
-vi.mock("@ipab/open-sdk/viewer", async (importOriginal) => {
+vi.mock("@ipab/viewer-sdk", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
@@ -73,14 +69,16 @@ function streamOf(text: string): ReadableStream<Uint8Array> {
   });
 }
 
-async function createMemoryStorage(): Promise<OpenStorage> {
+const NEXT_CID = "bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku";
+
+async function createMemoryStorage(): Promise<ViewerStorage> {
   const typeCid = (await encodeSchema(templateBundleType)).cid.toString();
   const files: Record<string, string> = {
     "template.yaml": BASE_TEMPLATE_YAML,
     "project/package.json.liquid": '{"name": {{ name | json }}}',
     "project/README.md": "# Hello\n",
   };
-  const bundle: OpenBundleReader = {
+  const bundle: ViewerBundleReader = {
     cid: SAMPLE_CID,
     typeCid,
     type: structuredClone(templateBundleType),
@@ -101,10 +99,17 @@ async function createMemoryStorage(): Promise<OpenStorage> {
   };
   return {
     open(cid) {
-      if (cid !== SAMPLE_CID) {
+      if (cid !== SAMPLE_CID && cid !== NEXT_CID) {
         return Promise.reject(new Error(`Unexpected CID: ${cid}`));
       }
-      return Promise.resolve(bundle);
+      return Promise.resolve({
+        ...bundle,
+        cid,
+        manifest: {
+          ...bundle.manifest,
+          title: cid === NEXT_CID ? "Next Template" : bundle.manifest.title,
+        },
+      });
     },
     save() {
       return Promise.reject(new Error("Read-only viewer must not save"));
@@ -121,6 +126,7 @@ describe("Template Viewer MCP App startup", { tags: ["mock"] }, () => {
     vi.mocked(runViewer).mockResolvedValue({
       status: "closed",
       bundleCid: SAMPLE_CID,
+      revision: 0,
     });
     const fresh = await import("../src/server/app.js");
     await import("../src/server/main.js");
@@ -155,8 +161,8 @@ describe(
       const declaredTypes = await supportedTypes(templateViewer);
       expect(declaredTypes).toHaveLength(1);
       const storage = await createMemoryStorage();
-      const session = await createOpenSession({
-        editor: templateViewer,
+      const session = await createViewerSession({
+        viewer: templateViewer,
         bundleCid: SAMPLE_CID,
         storage,
         readOnly: true,
@@ -188,11 +194,13 @@ describe(
         expect(tools.map((tool) => tool.name)).toEqual([
           "show_template",
           "read_template",
+          "load_bundle",
+          "set_citations",
           "session_state",
           "close",
+          "session_suspend",
         ]);
         expect(tools.map((tool) => tool.name)).not.toContain("save");
-        expect(tools.map((tool) => tool.name)).not.toContain("session_suspend");
 
         const { resources } = await client.listResources();
         expect(resources).toEqual([
@@ -231,6 +239,58 @@ describe(
           mimeType: MCP_APPS_MIME_TYPE,
         });
 
+        const directive = {
+          citations: [
+            { locator: "template:overview", ref: 1 },
+            { locator: "parameter:name", ref: 2 },
+          ],
+          panelOpen: true,
+          picking: true,
+          focus: 2,
+          scroll: false,
+        };
+        const cited = await client.callTool({
+          name: "set_citations",
+          arguments: directive,
+        });
+        expect(cited.isError).not.toBe(true);
+        expect(session.state().meta).toMatchObject({
+          revision: 0,
+          dirty: false,
+          citations: { seq: 1, ...directive },
+        });
+        const citedState = await client.callTool({
+          name: "session_state",
+          arguments: {},
+        });
+        expect(citedState.structuredContent).toMatchObject({
+          meta: { citations: { seq: 1, ...directive } },
+        });
+
+        const loaded = await client.callTool({
+          name: "load_bundle",
+          arguments: { bundleCid: NEXT_CID },
+        });
+        expect(loaded.isError).not.toBe(true);
+        expect(session.state()).toMatchObject({
+          model: { title: "Next Template", cid: NEXT_CID },
+          meta: {
+            revision: 1,
+            confirmedCid: NEXT_CID,
+            dirty: false,
+            readOnly: true,
+            bundle: { cid: NEXT_CID },
+          },
+        });
+        const updated = await client.callTool({
+          name: "show_template",
+          arguments: {},
+        });
+        expect(updated.structuredContent).toMatchObject({
+          revision: 1,
+          bundleCid: NEXT_CID,
+          title: "Next Template",
+        });
         await expect(session.save()).rejects.toThrow();
       } finally {
         await client.close();
@@ -376,9 +436,8 @@ describe(
   { tags: ["mock"] },
   () => {
     it("automatically negotiates read-only CLEAN_CLOSE submitting inputCid via runViewer", async () => {
-      const { runViewer: realRunViewer } = await vi.importActual<
-        typeof OpenSdkViewer
-      >("@ipab/open-sdk/viewer");
+      const { runViewer: realRunViewer } =
+        await vi.importActual<typeof ViewerSdk>("@ipab/viewer-sdk");
 
       const files: Record<string, string> = {
         ".bundle.yaml": JSON.stringify({
@@ -400,7 +459,7 @@ describe(
       ).cid.toString();
 
       type RegisteredShutdownHandler = Parameters<
-        NonNullable<OpenHostContext["onShutdownRequest"]>
+        NonNullable<ViewerHostContext["onShutdownRequest"]>
       >[0];
       let resolveHandler!: (handler: RegisteredShutdownHandler) => void;
       const handlerReady = new Promise<RegisteredShutdownHandler>((resolve) => {
@@ -411,14 +470,14 @@ describe(
       const deriveBundle = vi.fn(() =>
         Promise.reject(new Error("Read-only viewer must not derive")),
       );
-      const submitBundleResult = vi.fn<OpenHostContext["submitBundleResult"]>(
+      const submitBundleResult = vi.fn<ViewerHostContext["submitBundleResult"]>(
         () => Promise.resolve(),
       );
       const { appChannel, hostChannel } = createInMemoryChannelPair(
         IPAB_MCP_CHANNEL_NAME,
       );
 
-      const hostContext: OpenHostContext = {
+      const hostContext: ViewerHostContext = {
         abiVersion: 1,
         appCid,
         capabilities: new Set([
@@ -553,6 +612,7 @@ describe(
         expect(outcome).toEqual({
           status: "closed",
           bundleCid: SAMPLE_CID,
+          revision: 0,
         });
         expect(submitBundleResult).toHaveBeenCalledTimes(1);
         expect(submitBundleResult.mock.calls[0]?.[0]).toBe(SAMPLE_CID);

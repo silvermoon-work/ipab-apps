@@ -204,7 +204,7 @@ catalogs:
     '@ipab/mcp-apps-sdk':
       specifier: 0.1.0
       version: 0.1.0
-    '@ipab/open-sdk':
+    '@ipab/viewer-sdk':
       specifier: 0.1.0
       version: 0.1.0
     '@modelcontextprotocol/sdk':
@@ -347,7 +347,7 @@ importers:
       '@ipab/bundle':
         specifier: 'catalog:'
         version: 0.1.0(supports-color@10.2.2)
-      '@ipab/open-sdk':
+      '@ipab/viewer-sdk':
         specifier: 'catalog:'
         version: 0.1.0(supports-color@10.2.2)
       '@modelcontextprotocol/sdk':
@@ -451,7 +451,7 @@ importers:
       '@ipab/bundle':
         specifier: 'catalog:'
         version: 0.1.0(supports-color@10.2.2)
-      '@ipab/open-sdk':
+      '@ipab/viewer-sdk':
         specifier: 'catalog:'
         version: 0.1.0(supports-color@10.2.2)
       liquidjs:
@@ -506,7 +506,7 @@ importers:
       '@ipab/bundle':
         specifier: 'catalog:'
         version: 0.1.0(supports-color@10.2.2)
-      '@ipab/open-sdk':
+      '@ipab/viewer-sdk':
         specifier: 'catalog:'
         version: 0.1.0(supports-color@10.2.2)
       zod:
@@ -928,8 +928,8 @@ packages:
     resolution: {integrity: sha512-XMLKl1sSPNZmRzZjSWh1v7Mrw8kbCJWNBd5srvyo9smCo+CCDBOmlbXdb21GEu/vGgYGiB5d39GgMyHPnF/JAg==}
     engines: {node: '>=22.20.0'}
 
-  '@ipab/open-sdk@0.1.0':
-    resolution: {integrity: sha512-3J+w90Ok7VbV/tts2j8cQ5UvZzwPo1QqG5BE8N2lwzUOyryU/en9hI+TgEjydAdLg/6Gu7v6kQU6HvKJh05yGw==}
+  '@ipab/viewer-sdk@0.1.0':
+    resolution: {integrity: sha512-9MwBEyznsnuwNlJVw5jahh88d0qRRLW+TsNIBdw3hxH1emYjMUUDP0YHXVZv/1yULe4axJNJdQZ/fmAV4BzhPQ==}
     engines: {node: '>=22.20.0'}
 
   '@ipld/car@5.4.6':
@@ -1823,6 +1823,7 @@ packages:
     engines: {node: ^20.19.0 || >=22.12.0}
     cpu: [arm64]
     os: [linux]
+    libc: [glibc]
 
   '@rolldown/binding-linux-arm64-musl@1.2.19':
     resolution: {integrity: sha512-K1SmQp3FFichn8oqrNIwvFoZ5wcvjC7goBzpaMNvLf9FZc+QB/QvLmnpJZgAAGHiD980tP8FZZnXk2K94rvlxg==}
@@ -2802,18 +2803,21 @@ packages:
     engines: {node: '>= 12.0.0'}
     cpu: [arm64]
     os: [linux]
+    libc: [musl]
 
   lightningcss-linux-x64-gnu@1.33.0:
     resolution: {integrity: sha512-ar+Ju7LmcN0Jo4FpL4hpFybwNG9/3A/Br5KW2n2jyODg3MEZXaDYADdemoNS+BDNfMgKvylJLj4S5tyRActuAg==}
     engines: {node: '>= 12.0.0'}
     cpu: [x64]
     os: [linux]
+    libc: [glibc]
 
   lightningcss-linux-x64-musl@1.33.0:
     resolution: {integrity: sha512-RYiYbkokw0trfKqqzfF55lginwEPrD3OJDfTuJzFs1MK6iFnDenaz1fqLLtX4ITG3OktJQXOeTaw1awrBAlZPw==}
     engines: {node: '>= 12.0.0'}
     cpu: [x64]
     os: [linux]
+    libc: [musl]
 
   lightningcss-win32-arm64-msvc@1.33.0:
     resolution: {integrity: sha512-1K+MPfLSFVpphzpdbfkhlWk6wBrTObBzS2T6db10PNOZgR9GoVsAWzwNyuhUYYbTp23j+4RrncfujZ4uAzXvwA==}
@@ -4168,7 +4172,7 @@ snapshots:
       - '@cfworker/json-schema'
       - supports-color
 
-  '@ipab/open-sdk@0.1.0(supports-color@10.2.2)':
+  '@ipab/viewer-sdk@0.1.0(supports-color@10.2.2)':
     dependencies:
       '@ipab/app-sdk': 0.1.0
       '@ipab/bundle': 0.1.0(supports-color@10.2.2)

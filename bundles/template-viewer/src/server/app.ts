@@ -4,7 +4,7 @@ import {
   type SchemaParser,
   type ViewerCodec,
   type ViewerQuery,
-} from "@ipab/open-sdk/viewer";
+} from "@ipab/viewer-sdk";
 import { z } from "zod";
 import templateSchema from "../../schemas/template.json" with { type: "json" };
 import {
@@ -14,7 +14,7 @@ import {
 } from "../shared/model.js";
 import { loadTemplateBundle } from "./load.js";
 
-export { supportedTypes } from "@ipab/open-sdk/viewer";
+export { supportedTypes } from "@ipab/viewer-sdk";
 
 export const VIEWER_RESOURCE_URI = "ui://ipab-template-viewer/viewer" as const;
 export const MCP_VIEWER_ASSET_PATH = "resources/mcp/viewer.html" as const;
@@ -76,11 +76,11 @@ export const showTemplateQuery: ViewerQuery<
     "Render the read-only IPAB Project Template viewer and return a concise structured summary.",
   input: emptyInputSchema,
   viewUri: VIEWER_RESOURCE_URI,
-  execute(model) {
+  execute(model, _input, ctx) {
     const { text, structuredContent } = summarizeTemplate(
       model,
       model.cid ?? "",
-      0,
+      ctx.revision,
     );
     return {
       content: [{ type: "text", text }],

@@ -3,13 +3,13 @@ import {
   defineViewer,
   type ViewerCodec,
   type ViewerQuery,
-} from "@ipab/open-sdk/viewer";
+} from "@ipab/viewer-sdk";
 import { z } from "zod";
 import webAppSchema from "../../content/.bundle-type.json" with { type: "json" };
 import { webAppModelSchema, type WebAppModel } from "../shared/model.js";
 import { loadWebApp } from "./load.js";
 
-export { supportedTypes } from "@ipab/open-sdk/viewer";
+export { supportedTypes } from "@ipab/viewer-sdk";
 
 export const VIEW_URI = "ui://ipab-web-app/viewer" as const;
 export const VIEW_ASSET = "resources/mcp/viewer.html" as const;

@@ -57,7 +57,16 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-export function TemplateViewer({ data }: { data: TemplateBundleViewData }) {
+export function TemplateViewer({
+  data,
+  onDomChange,
+}: {
+  data: TemplateBundleViewData;
+  onDomChange?: () => void;
+}) {
+  useEffect(() => {
+    onDomChange?.();
+  });
   const paramNames = useMemo(
     () => orderedParameterNames(data.definition),
     [data.definition],
@@ -176,6 +185,10 @@ export function TemplateViewer({ data }: { data: TemplateBundleViewData }) {
                   style={{ paddingLeft: `${8 + depth * 14}px` }}
                   aria-expanded={!isCollapsed}
                   title={node.path}
+                  data-ipab-target={`directory:${node.path}`}
+                  data-ipab-label={node.path}
+                  data-ipab-kind="directory"
+                  data-ipab-excerpt={node.path}
                   onClick={() => {
                     toggleDir(node.path);
                   }}
@@ -211,6 +224,10 @@ export function TemplateViewer({ data }: { data: TemplateBundleViewData }) {
                 className={`tv-file-item${isSelected ? " is-selected" : ""}${entry.error ? " has-error" : ""}`}
                 style={{ paddingLeft: `${22 + depth * 14}px` }}
                 title={entry.file.outputPath}
+                data-ipab-target={`file:${entry.file.outputPath}`}
+                data-ipab-label={entry.file.outputPath}
+                data-ipab-kind="file"
+                data-ipab-excerpt={entry.file.sourcePath}
                 onClick={() => {
                   setSelectedPath(entry.file.outputPath);
                   setFileStatus("");
@@ -324,7 +341,14 @@ export function TemplateViewer({ data }: { data: TemplateBundleViewData }) {
     const fieldId = `param-${name}`;
 
     return (
-      <div className={`tv-field${error ? " tv-field-error" : ""}`} key={name}>
+      <div
+        className={`tv-field${error ? " tv-field-error" : ""}`}
+        key={name}
+        data-ipab-target={`parameter:${name}`}
+        data-ipab-label={name}
+        data-ipab-kind="parameter"
+        data-ipab-excerpt={`${parameter.type}: ${value}${error ? ` (${error})` : ""}`}
+      >
         <div className="tv-field-head">
           <label className="tv-field-name" htmlFor={fieldId}>
             {name}
@@ -389,7 +413,13 @@ export function TemplateViewer({ data }: { data: TemplateBundleViewData }) {
 
   return (
     <div className="tv-shell">
-      <header className="tv-header">
+      <header
+        className="tv-header"
+        data-ipab-target="template:overview"
+        data-ipab-label={data.title}
+        data-ipab-kind="template"
+        data-ipab-excerpt={data.description}
+      >
         <div className="tv-header-main">
           <div className="tv-title-row">
             <h1 className="tv-title">{data.title}</h1>
@@ -403,7 +433,13 @@ export function TemplateViewer({ data }: { data: TemplateBundleViewData }) {
             <p className="tv-description">{data.description}</p>
           )}
         </div>
-        <dl className="tv-meta">
+        <dl
+          className="tv-meta"
+          data-ipab-target="template:metadata"
+          data-ipab-label="Template metadata"
+          data-ipab-kind="metadata"
+          data-ipab-excerpt={`${data.cid ?? data.sourceLabel}; ${data.files.length} files`}
+        >
           <div>
             <dt>Source</dt>
             <dd>
@@ -448,7 +484,24 @@ export function TemplateViewer({ data }: { data: TemplateBundleViewData }) {
             {renderTreeNodes(fileTree, 0)}
           </div>
 
-          <div className="tv-preview-pane">
+          <div
+            className="tv-preview-pane"
+            data-ipab-target={
+              selected ? `preview:${selected.file.outputPath}` : undefined
+            }
+            data-ipab-label={selected?.file.outputPath}
+            data-ipab-kind="preview"
+            data-ipab-excerpt={
+              selected
+                ? (
+                    selected.error ??
+                    (viewMode === "source"
+                      ? selected.file.content
+                      : (selected.renderedText ?? selected.file.content))
+                  ).slice(0, 500)
+                : undefined
+            }
+          >
             {selected ? (
               <>
                 <div className="tv-pane-header tv-preview-header">
@@ -546,7 +599,13 @@ export function TemplateViewer({ data }: { data: TemplateBundleViewData }) {
                       <div className="tv-split-label">
                         Source ({selected.file.sourcePath})
                       </div>
-                      <pre className="tv-code">
+                      <pre
+                        className="tv-code"
+                        data-ipab-target={`source:${selected.file.outputPath}`}
+                        data-ipab-label={`Source: ${selected.file.outputPath}`}
+                        data-ipab-kind="source"
+                        data-ipab-excerpt={selected.file.content.slice(0, 500)}
+                      >
                         <code>{selected.file.content}</code>
                       </pre>
                     </div>
@@ -559,14 +618,28 @@ export function TemplateViewer({ data }: { data: TemplateBundleViewData }) {
                           {selected.error}
                         </div>
                       ) : (
-                        <pre className="tv-code">
+                        <pre
+                          className="tv-code"
+                          data-ipab-target={`rendered:${selected.file.outputPath}`}
+                          data-ipab-label={`Rendered: ${selected.file.outputPath}`}
+                          data-ipab-kind="rendered"
+                          data-ipab-excerpt={(
+                            selected.renderedText ?? ""
+                          ).slice(0, 500)}
+                        >
                           <code>{selected.renderedText ?? ""}</code>
                         </pre>
                       )}
                     </div>
                   </div>
                 ) : selected.file.isLiquid && viewMode === "source" ? (
-                  <pre className="tv-code">
+                  <pre
+                    className="tv-code"
+                    data-ipab-target={`source:${selected.file.outputPath}`}
+                    data-ipab-label={`Source: ${selected.file.outputPath}`}
+                    data-ipab-kind="source"
+                    data-ipab-excerpt={selected.file.content.slice(0, 500)}
+                  >
                     <code>{selected.file.content}</code>
                   </pre>
                 ) : selected.error ? (
@@ -574,7 +647,15 @@ export function TemplateViewer({ data }: { data: TemplateBundleViewData }) {
                     {selected.error}
                   </div>
                 ) : (
-                  <pre className="tv-code">
+                  <pre
+                    className="tv-code"
+                    data-ipab-target={`rendered:${selected.file.outputPath}`}
+                    data-ipab-label={`Rendered: ${selected.file.outputPath}`}
+                    data-ipab-kind="rendered"
+                    data-ipab-excerpt={(
+                      selected.renderedText ?? selected.file.content
+                    ).slice(0, 500)}
+                  >
                     <code>
                       {selected.renderedText ?? selected.file.content}
                     </code>

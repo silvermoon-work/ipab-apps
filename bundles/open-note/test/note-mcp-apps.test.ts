@@ -2,25 +2,25 @@ import { readFile, stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { safePath } from "@ipab/bundle/data";
 import {
-  createEditorMcpServer,
+  createViewerMcpServer,
   MAX_MCP_APP_ASSET_BYTES,
   MCP_APPS_MIME_TYPE,
-} from "@ipab/open-sdk/mcp-apps";
+} from "@ipab/viewer-sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it, vi } from "vitest";
 import {
-  NOTE_EDITOR_ASSET_PATH,
-  NOTE_EDITOR_VIEW_URI,
-  noteEditor,
+  NOTE_VIEWER_ASSET_PATH,
+  NOTE_VIEWER_VIEW_URI,
+  noteViewer,
 } from "../src/app.js";
-import { cid, sessionFixture } from "./fixtures.js";
+import { cid, fixture, sessionFixture } from "./fixtures.js";
 
 async function connectMcp(
   session: Awaited<ReturnType<typeof sessionFixture>>["session"],
-  options?: Parameters<typeof createEditorMcpServer>[2],
+  options?: Parameters<typeof createViewerMcpServer>[2],
 ) {
-  const server = createEditorMcpServer(noteEditor, session, options);
+  const server = createViewerMcpServer(noteViewer, session, options);
   const client = new Client({ name: "open-note-mcp-test", version: "1.0.0" });
   const [left, right] = InMemoryTransport.createLinkedPair();
   await server.connect(right);
@@ -55,8 +55,10 @@ describe(
           "show_note",
           "read_entry",
           "update_note",
-          "session_state",
           "save",
+          "load_bundle",
+          "set_citations",
+          "session_state",
           "close",
           "session_suspend",
         ]);
@@ -64,43 +66,51 @@ describe(
         const byName = new Map(tools.map((t) => [t.name, t]));
         expect(byName.get("show_note")?._meta).toEqual({
           ui: {
-            resourceUri: NOTE_EDITOR_VIEW_URI,
+            resourceUri: NOTE_VIEWER_VIEW_URI,
             visibility: ["model", "app"],
           },
-          "ui/resourceUri": NOTE_EDITOR_VIEW_URI,
+          "ui/resourceUri": NOTE_VIEWER_VIEW_URI,
         });
         expect(byName.get("read_entry")?._meta).toEqual({
           ui: { visibility: ["model", "app"] },
         });
         expect(byName.get("update_note")?._meta).toEqual({
-          ui: { visibility: ["model", "app"] },
+          ui: { visibility: ["model"] },
         });
         expect(byName.get("session_state")?._meta).toEqual({
           ui: { visibility: ["app"] },
         });
         expect(byName.get("save")?._meta).toEqual({
-          ui: { visibility: ["model", "app"] },
+          ui: { visibility: ["model"] },
         });
+        for (const name of ["load_bundle", "set_citations"]) {
+          expect(byName.get(name)?._meta).toEqual({
+            ui: { visibility: ["model"] },
+          });
+        }
+        for (const name of ["show_note", "read_entry"]) {
+          expect(byName.get(name)?.annotations?.readOnlyHint).toBe(true);
+        }
         expect(byName.get("close")?._meta).toEqual({
           ui: { visibility: ["app"] },
         });
 
         const { resources } = await mcp.client.listResources();
-        const editorRes = resources.find((r) => r.uri === NOTE_EDITOR_VIEW_URI);
+        const editorRes = resources.find((r) => r.uri === NOTE_VIEWER_VIEW_URI);
         expect(editorRes).toBeDefined();
         expect(editorRes?.mimeType).toBe(MCP_APPS_MIME_TYPE);
 
         const htmlRes = await mcp.client.readResource({
-          uri: NOTE_EDITOR_VIEW_URI,
+          uri: NOTE_VIEWER_VIEW_URI,
         });
         expect(readAppAsset).toHaveBeenCalledWith(
-          NOTE_EDITOR_ASSET_PATH,
+          NOTE_VIEWER_ASSET_PATH,
           expect.objectContaining({
             signal: expect.any(AbortSignal) as unknown,
           }),
         );
         expect(htmlRes.contents[0]).toMatchObject({
-          uri: NOTE_EDITOR_VIEW_URI,
+          uri: NOTE_VIEWER_VIEW_URI,
           mimeType: MCP_APPS_MIME_TYPE,
           _meta: {
             ui: {
@@ -332,6 +342,8 @@ describe(
         expect(names).toContain("read_entry");
         expect(names).toContain("session_state");
         expect(names).toContain("close");
+        expect(names).toContain("load_bundle");
+        expect(names).toContain("set_citations");
       } finally {
         await readOnlyMcp.close();
         await readOnly.session.abort();
@@ -350,6 +362,11 @@ describe(
         const names = tools.map((tool) => tool.name);
         expect(names).toContain("restore_draft");
         expect(names).toContain("discard_draft");
+        for (const name of ["restore_draft", "discard_draft"]) {
+          expect(tools.find((tool) => tool.name === name)?._meta).toEqual({
+            ui: { visibility: ["model"] },
+          });
+        }
 
         const restored = await mcp.client.callTool({
           name: "restore_draft",
@@ -364,6 +381,180 @@ describe(
             pendingDraft: null,
           },
         });
+      } finally {
+        await mcp.close();
+        await session.abort();
+      }
+    });
+
+    it("loads a different exact format in-place, rejecting dirty state unless force is true", async () => {
+      const { session, snapshots, saves } = await sessionFixture();
+      const nextCid = (await fixture(2)).bundle.typeCid;
+      snapshots.set(nextCid, (await fixture(2)).files);
+      const mcp = await connectMcp(session);
+      try {
+        await mcp.client.callTool({
+          name: "update_note",
+          arguments: { title: "Unsaved", text: "Dirty" },
+        });
+        const dirty = session.state();
+        for (const args of [
+          { bundleCid: nextCid },
+          { bundleCid: nextCid, force: false },
+          { bundleCid: nextCid, force: "true" },
+          { bundleCid: nextCid, force: true, path: "secret" },
+        ]) {
+          expect(
+            (
+              await mcp.client.callTool({
+                name: "load_bundle",
+                arguments: args,
+              })
+            ).isError,
+          ).toBe(true);
+          expect(session.state()).toEqual(dirty);
+        }
+        const loaded = await mcp.client.callTool({
+          name: "load_bundle",
+          arguments: { bundleCid: nextCid, force: true },
+        });
+        expect(loaded.isError).toBe(false);
+        expect(loaded.structuredContent).toMatchObject({
+          model: { title: expect.stringContaining("Hello, Open") as unknown },
+          meta: {
+            revision: 2,
+            dirty: false,
+            confirmedCid: nextCid,
+            bundle: { cid: nextCid, typeCid: nextCid },
+          },
+        });
+        await mcp.client.callTool({
+          name: "update_note",
+          arguments: { title: "Now v2", text: "Body" },
+        });
+        await mcp.client.callTool({ name: "save", arguments: {} });
+        expect(
+          JSON.parse(new TextDecoder().decode(saves[0]!["note.json"])),
+        ).toEqual({
+          version: 2,
+          title: "Now v2",
+          body: { text: "Body" },
+        });
+      } finally {
+        await mcp.close();
+        await session.abort();
+      }
+    });
+
+    it("requires force for pending drafts and leaves state intact on invalid Bundle loads", async () => {
+      const { session, snapshots, getPendingDraft } = await sessionFixture(1, {
+        pendingDraft: { note: { title: "Draft", text: "Unsaved" } },
+      });
+      const mcp = await connectMcp(session);
+      const nextCid = (await fixture(2)).bundle.typeCid;
+      snapshots.set(nextCid, (await fixture(2)).files);
+      try {
+        const initial = session.state();
+        for (const args of [
+          { bundleCid: nextCid },
+          { bundleCid: cid, force: true, extra: true },
+          { bundleCid: "missing", force: true },
+        ]) {
+          expect(
+            (
+              await mcp.client.callTool({
+                name: "load_bundle",
+                arguments: args,
+              })
+            ).isError,
+          ).toBe(true);
+          expect(session.state()).toEqual(initial);
+          expect(getPendingDraft()).not.toBeNull();
+        }
+        expect(
+          (
+            await mcp.client.callTool({
+              name: "load_bundle",
+              arguments: { bundleCid: nextCid, force: true },
+            })
+          ).isError,
+        ).toBe(false);
+        expect(session.pendingDraft).toBeNull();
+      } finally {
+        await mcp.close();
+        await session.abort();
+      }
+    });
+
+    it("pushes validated citations and panel directives without mutating content even in read-only sessions", async () => {
+      const { session } = await sessionFixture(1, { readOnly: true });
+      const mcp = await connectMcp(session);
+      try {
+        const before = session.state();
+        const directive = {
+          citations: [
+            {
+              locator: "title",
+              ref: 1,
+              label: "Note",
+              kind: "title",
+              excerpt: "Hello",
+            },
+            { locator: "block-0", ref: 2 },
+          ],
+          panelOpen: true,
+          picking: true,
+          focus: 2,
+          scroll: false,
+        };
+        expect(
+          (
+            await mcp.client.callTool({
+              name: "set_citations",
+              arguments: directive,
+            })
+          ).isError,
+        ).toBe(false);
+        expect(session.state()).toEqual({
+          ...before,
+          meta: { ...before.meta, citations: { seq: 1, ...directive } },
+        });
+        const state = session.state();
+        for (const args of [
+          { citations: [{ locator: "", ref: 0 }] },
+          { citations: [{ locator: "title", ref: -1 }] },
+          { picking: "yes" },
+          { unknown: true },
+        ]) {
+          expect(
+            (
+              await mcp.client.callTool({
+                name: "set_citations",
+                arguments: args,
+              })
+            ).isError,
+          ).toBe(true);
+          expect(session.state()).toEqual(state);
+        }
+        await mcp.client.callTool({
+          name: "set_citations",
+          arguments: { panelOpen: false, focus: "title" },
+        });
+        expect(session.state().meta.citations).toMatchObject({
+          seq: 2,
+          panelOpen: false,
+          focus: "title",
+        });
+        await mcp.client.callTool({
+          name: "set_citations",
+          arguments: { citations: [] },
+        });
+        expect(session.state().meta.citations).toMatchObject({
+          seq: 3,
+          citations: [],
+        });
+        expect(session.revision).toBe(before.meta.revision);
+        expect(session.dirty).toBe(false);
       } finally {
         await mcp.close();
         await session.abort();

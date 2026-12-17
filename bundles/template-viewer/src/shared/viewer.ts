@@ -4,9 +4,10 @@ import { TemplateViewer } from "./TemplateViewer.js";
 
 export type TemplateViewerComponent = (props: {
   readonly data: unknown;
+  readonly onDomChange?: () => void;
 }) => ReactElement;
 
-export const viewer: TemplateViewerComponent = ({ data }) => {
+export const viewer: TemplateViewerComponent = ({ data, onDomChange }) => {
   if (!isTemplateBundleViewData(data)) {
     return createElement(
       "p",
@@ -14,5 +15,8 @@ export const viewer: TemplateViewerComponent = ({ data }) => {
       "Invalid template viewer payload.",
     );
   }
-  return createElement(TemplateViewer, { data });
+  return createElement(TemplateViewer, {
+    data,
+    ...(onDomChange ? { onDomChange } : {}),
+  });
 };

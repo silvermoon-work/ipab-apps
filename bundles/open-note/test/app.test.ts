@@ -3,15 +3,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { encodeSchema } from "@ipab/bundle/data";
 import {
-  runEditor,
-  type OpenHostContext,
-  type OpenPendingDraftInfo,
+  runViewer,
+  type ViewerHostContext,
+  type ViewerPendingDraftInfo,
   type ShutdownRequest,
-} from "@ipab/open-sdk/editor";
-import {
-  IPAB_MCP_CHANNEL_NAME,
-  MCP_APPS_MIME_TYPE,
-} from "@ipab/open-sdk/mcp-apps";
+} from "@ipab/viewer-sdk";
+import { IPAB_MCP_CHANNEL_NAME, MCP_APPS_MIME_TYPE } from "@ipab/viewer-sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
@@ -19,9 +16,9 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { mcpFixture } from "../../../test/mcp-fixture.js";
 import {
-  NOTE_EDITOR_ASSET_PATH,
-  NOTE_EDITOR_VIEW_URI,
-  noteEditor,
+  NOTE_VIEWER_ASSET_PATH,
+  NOTE_VIEWER_VIEW_URI,
+  noteViewer,
 } from "../src/app.js";
 import { cid as fixtureNoteCid, fixture as noteFixture } from "./fixtures.js";
 
@@ -130,14 +127,16 @@ describe(
             "read_entry",
             "update_note",
             "save",
+            "load_bundle",
+            "set_citations",
           ]);
           expect(detail.views.map((view) => view.uri)).toContain(
-            NOTE_EDITOR_VIEW_URI,
+            NOTE_VIEWER_VIEW_URI,
           );
 
           const view = await work.client.callTool({
             name: "session_ui_read_resource",
-            arguments: { sessionId, uri: NOTE_EDITOR_VIEW_URI },
+            arguments: { sessionId, uri: NOTE_VIEWER_VIEW_URI },
           });
           expect(view.isError, JSON.stringify(view)).not.toBe(true);
           const resource = z
@@ -152,7 +151,7 @@ describe(
             })
             .parse(view.structuredContent);
           expect(resource.contents[0]).toMatchObject({
-            uri: NOTE_EDITOR_VIEW_URI,
+            uri: NOTE_VIEWER_VIEW_URI,
             mimeType: MCP_APPS_MIME_TYPE,
             text: expect.stringContaining("open-note-root") as unknown,
           });
@@ -162,7 +161,9 @@ describe(
             args: Record<string, unknown> = {},
           ) => {
             const result = await work.client.callTool({
-              name: "session_ui_call",
+              name: ["update_note", "save"].includes(tool)
+                ? "session_call"
+                : "session_ui_call",
               arguments: { sessionId, tool, arguments: args },
             });
             expect(result.isError, JSON.stringify(result)).not.toBe(true);
@@ -273,7 +274,7 @@ describe(
           );
 
           const updated = await work.client.callTool({
-            name: "session_ui_call",
+            name: "session_call",
             arguments: {
               sessionId,
               tool: "update_note",
@@ -436,11 +437,11 @@ describe(
       ]);
       let deriveCounter = 0;
       let remoteTargetCid = initialCid;
-      let storedDraft: OpenPendingDraftInfo | null = null;
-      const getStoredDraft = (): OpenPendingDraftInfo | null => storedDraft;
+      let storedDraft: ViewerPendingDraftInfo | null = null;
+      const getStoredDraft = (): ViewerPendingDraftInfo | null => storedDraft;
 
       type RegisteredShutdownHandler = Parameters<
-        NonNullable<OpenHostContext["onShutdownRequest"]>
+        NonNullable<ViewerHostContext["onShutdownRequest"]>
       >[0];
 
       const createRunHost = () => {
@@ -456,9 +457,9 @@ describe(
         );
         const disposeShutdown = vi.fn();
         const cancelOpenSession = vi.fn(() => Promise.resolve());
-        const submitBundleResult = vi.fn<OpenHostContext["submitBundleResult"]>(
-          () => Promise.resolve(),
-        );
+        const submitBundleResult = vi.fn<
+          ViewerHostContext["submitBundleResult"]
+        >(() => Promise.resolve());
         const saveOpenTarget = vi.fn(
           ({ cid, expectCid }: { cid: string; expectCid: string }) => {
             if (remoteTargetCid !== expectCid) {
@@ -506,7 +507,7 @@ describe(
           return Promise.resolve();
         });
 
-        const context: OpenHostContext = {
+        const context: ViewerHostContext = {
           abiVersion: 1,
           appCid,
           capabilities: new Set([
@@ -515,7 +516,7 @@ describe(
             "shutdown-negotiation",
           ]),
           get(targetCid, path) {
-            if (targetCid === appCid && path === NOTE_EDITOR_ASSET_PATH) {
+            if (targetCid === appCid && path === NOTE_VIEWER_ASSET_PATH) {
               return Promise.resolve({
                 type: "file",
                 cid: appCid,
@@ -619,8 +620,8 @@ describe(
         text: "# Draft Heading\n\nPreserved across graceful shutdown.",
       };
       const firstRun = createRunHost();
-      const firstRunning = runEditor({
-        editor: noteEditor,
+      const firstRunning = runViewer({
+        viewer: noteViewer,
         bundleCid: initialCid,
         context: firstRun.context,
       });
@@ -677,8 +678,8 @@ describe(
       // Step 3 & 4: Reopen with pending draft, restore edits, save to C1, then clean-close.
       const savedDraftCid = getStoredDraft()!.draftCid;
       const secondRun = createRunHost();
-      const secondRunning = runEditor({
-        editor: noteEditor,
+      const secondRunning = runViewer({
+        viewer: noteViewer,
         bundleCid: initialCid,
         context: secondRun.context,
       });

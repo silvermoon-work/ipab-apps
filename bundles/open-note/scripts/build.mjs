@@ -20,12 +20,12 @@ try {
     format: "esm",
     target: "node22.15",
   });
-  const { noteEditor, supportedTypes } = await import(
+  const { noteViewer, supportedTypes } = await import(
     pathToFileURL(definition).href
   );
   await prepareApp(root, {
     replace: true,
-    supportedTypes: (await supportedTypes(noteEditor)).map((item) => item.type),
+    supportedTypes: (await supportedTypes(noteViewer)).map((item) => item.type),
   });
   const cli = join(
     dirname(fileURLToPath(import.meta.resolve("@ipab/cli/package.json"))),

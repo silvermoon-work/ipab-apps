@@ -5,12 +5,12 @@ import {
   parseBundleType,
 } from "@ipab/bundle/data";
 import {
-  createOpenSession,
-  type OpenBundleReader,
-  type OpenPendingDraft,
-  type OpenStorage,
-} from "@ipab/open-sdk";
-import { noteEditor } from "../src/app.js";
+  createViewerSession,
+  type ViewerBundleReader,
+  type ViewerPendingDraft,
+  type ViewerStorage,
+} from "@ipab/viewer-sdk";
+import { noteViewer } from "../src/app.js";
 
 export const cid =
   "bafyreifualoac4ddlzl63jlfstz4xsq75cai5t6ywu3j3khhyukoccmybm";
@@ -34,7 +34,7 @@ export async function fixture(
   Object.assign(files, overrides);
   const paths: string[] = [];
   const type = parseBundleType(files[".bundle-type.yaml"]!);
-  const bundle: OpenBundleReader = {
+  const bundle: ViewerBundleReader = {
     cid,
     manifest: parseBundleManifest(files[".bundle.yaml"]!),
     type,
@@ -83,7 +83,7 @@ export async function sessionFixture(
   let remoteCid: string | null = options.target
     ? (options.target.baseCid ?? cid)
     : null;
-  let pendingDraft: OpenPendingDraft | null = null;
+  let pendingDraft: ViewerPendingDraft | null = null;
   if (options.pendingDraft) {
     const draftCid = (
       await encodeSchema({
@@ -112,7 +112,7 @@ export async function sessionFixture(
       updatedAt: options.pendingDraft.updatedAt ?? "2026-12-13T00:00:00.000Z",
     };
   }
-  const storage: OpenStorage = {
+  const storage: ViewerStorage = {
     async open(root, { signal } = {}) {
       signal?.throwIfAborted();
       const files = snapshots.get(root);
@@ -179,8 +179,8 @@ export async function sessionFixture(
         }
       : {}),
   };
-  const session = await createOpenSession({
-    editor: noteEditor,
+  const session = await createViewerSession({
+    viewer: noteViewer,
     bundleCid: cid,
     storage,
     ...(options.readOnly !== undefined ? { readOnly: options.readOnly } : {}),

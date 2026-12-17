@@ -1,110 +1,85 @@
-# Open Note: minimal single-track MCP App Open editor
+# Open Note: read-only Markdown Viewer with Agent editing
 
-Private usable example, not an npm release. One declarative Open editor supports
-two **exact** Bundle types: v1 `{title,text}` and v2
-`{version:2,title,body:{text}}`. Both load into the same validated
-`{title,text}` model and share the same `show_note` / `read_entry` Queries and
-`update_note` Operator. Type matching is by complete type CID, never MIME or
-structural guesswork. There is no migration: saving a v1 input writes v1, and
-saving v2 writes v2.
+Private application, not an npm release. `@ipab/viewer-sdk` provides one
+`defineViewer` definition (`noteViewer`) and a zero-port
+`runViewer({ viewer: noteViewer })` lifecycle over `openChannel("ipab.mcp")`.
 
-Codecs read only the entry with a 1 MiB UTF-8 limit and validate its shape. The
-SDK bounds and validates control files. Save returns only the replacement entry;
-the session retains every other original file, including the manifest, exact
-type, and `companion.txt`. Inputs are immutable. `save` produces new ordinary
-Content Bundles (Checkpoints), and `close` submits the last confirmed Checkpoint
-CID (`confirmedCid`, or `inputCid` if never saved)—never unsaved dirty edits.
+Two exact Bundle types load into the same validated `{title,text}` model: v1
+`{title,text}` and v2 `{version:2,title,body:{text}}`. Type matching uses
+complete type CIDs. Saving preserves the input format and unrelated files.
+Codecs use `readViewerFile` with a 1 MiB entry limit, strict UTF-8 decoding,
+validation and cancellation. Saves enforce the same byte limit. If the Bundle
+declares `manifest.preview`, `createCardPreviewPatch` updates that card's title
+and short description at the declared path; otherwise only the entry changes.
 
-## Minimal Editor architecture (`Codec + Query + Operator + View`)
+## Read-only View and citations
 
-Open Note runs on the minimal `@ipab/open-sdk/editor` and
-`@ipab/open-sdk/editor/view` stack over the zero-port `openChannel("ipab.mcp")`
-channel (no loopback HTTP `/mcp` server, no `OpenDescriptor` on stdout, and no
-lifecycle boilerplate):
+`src/mcp-view.ts` uses `bootViewer({ appInfo, container, mount, ... })`. It
+renders the full title and Markdown blocks plus `revision`, `dirty` and
+`confirmedCid` from the authoritative session snapshot. There are no editable
+inputs, local draft, write calls or Save button. All application copy is
+English. Session termination leaves a read-only snapshot.
 
-- **Server**: `src/app.ts` declares
-  `noteEditor = defineEditor<NoteModel>({ name, version, model, codecs: [noteV1, noteV2], queries: { show_note, read_entry }, operators: { update_note }, views: [{ resourceUri, name, description, entry }] })`.
-  `src/main.ts` starts it in one line:
-  `await runEditor({ editor: noteEditor })`.
-- **View**: `src/mcp-view.ts` boots via `bootEditorView` from
-  `@ipab/open-sdk/editor/view` and mounts `EditorViewMount<NoteModel>`,
-  displaying `meta.revision`, `meta.dirty`, `meta.confirmedCid`, and
-  `meta.target`, rendering Markdown blocks, preserving dirty local drafts on
-  remote updates, automatically synchronizing edits to the in-memory session
-  without persisting them, and providing a single **Save** button with inline
-  CAS conflict resolution (`runtime.save({ expectCid: remoteCid })`), and
-  surfacing `meta.pendingDraft` restore/discard banners when a local Hot Exit
-  draft exists. Save waits for pending edits before confirming a Checkpoint;
-  typing does not require an Apply action. Synchronization errors retain the
-  local draft and appear in the status message. Browser Host Close Session waits
-  for pending View tool calls before deciding whether to show the
-  unsaved-changes dialog.
+Each title/body block has `data-ipab-target`, `data-ipab-label`,
+`data-ipab-kind` and `data-ipab-excerpt`, sharing the locators returned by
+`show_note`. Content is inserted as text, never executable HTML.
+`mountViewerSelection` uses the DOM strategy rooted at the blocks container. Its
+bottom-right dock (z-index 30) and overlays (20) sit above the sticky header
+(10). The View renders before the selection subscriber runs, calls `syncDom()`
+after updates, and disposes both subscriptions and selection UI on unmount.
 
-## Build
+Human picking produces numbered references (`[1]`, `[2]`) synchronized to Agent
+context. Agent `set_citations` directives can replace/clear citations, expand
+the panel, enable picking, and focus/scroll to a locator or reference number.
+Same-Bundle revisions retain surviving locators; switching Bundles clears stale
+citations through the SDK.
+
+## MCP interface
+
+The SDK registers these tools; application code does not override them:
+
+| Tool                             | Visibility     | Effect                                                                                    |
+| -------------------------------- | -------------- | ----------------------------------------------------------------------------------------- |
+| `show_note`, `read_entry`        | `model`, `app` | Read-only queries; `show_note` opens the View and returns blocks and summary              |
+| `update_note`                    | `model`        | Validate and replace the in-memory model, writable sessions only                          |
+| `save`                           | `model`        | Confirm a Checkpoint; optional `expectCid` supports CAS conflict resolution               |
+| `load_bundle`                    | `model`        | Load `{bundleCid, force?: boolean}` in-place; dirty/pending drafts require explicit force |
+| `set_citations`                  | `model`        | Update citations/panel/picking/focus without making content dirty                         |
+| `session_state`                  | `app`          | Read the authoritative model and metadata                                                 |
+| `close`, `session_suspend`       | `app`          | Close with the confirmed CID or suspend a recoverable draft                               |
+| `restore_draft`, `discard_draft` | `model`        | Conditional pending-draft recovery tools                                                  |
+
+`close` submits `confirmedCid` (the input CID until saved), never unsaved edits.
+The View cannot perform Agent-only writes. Queries expose no arbitrary paths or
+Store access. `load_bundle` is the explicit Agent-controlled Bundle switch.
+
+## Build and validation
 
 From the repository root with the specified Node/pnpm and installed
 dependencies:
 
 ```sh
 pnpm --filter @ipab/open-note build
+pnpm --filter @ipab/open-note typecheck
+pnpm --filter @ipab/open-note test-ci
+pnpm exec eslint bundles/open-note --max-warnings=0
+pnpm exec prettier --check bundles/open-note
 ```
 
-The build imports the **pure** declarative `noteEditor` definition, derives
-supported exact types with `supportedTypes(noteEditor)`, and passes them to
-`prepareApp`. There is no second schema path list in `ipab.yaml`. Trusted
-prebuild bundles the Node entry (`app.cjs`) and the self-contained offline
-inline MCP App view (`mcp/editor.html`). Outputs are `dist/app.car`,
-`dist/app.source.car`, `dist/note.car` and `dist/note-v2.car` in this directory.
-Build does not register, publish, pin, or import into your Store.
+The build derives exact types with `supportedTypes(noteViewer)` and passes them
+to `prepareApp`. Trusted prebuild bundles the Node entry and a self-contained
+offline View (`resources/mcp/editor.html`, `ui://ipab-open-note/editor`).
+Outputs are `dist/app.car`, `dist/app.source.car`, `dist/note.car`, and
+`dist/note-v2.car`. Building does not register or publish them.
 
-## MCP interface
+Unit/mock tests cover dual-format codecs, bounded IO, cancellation, queries,
+Agent-only operators, save/CAS, draft recovery, `load_bundle`, `set_citations`,
+read-only rendering, bidirectional citations and the zero-port lifecycle.
+Release E2E tests additionally exercise built CARs over real Daemon IPC.
 
-`runEditor` automatically registers the declared view
-(`ui://ipab-open-note/editor`), queries, operators (when writable), and built-in
-session lifecycle tools:
+Registration is a separate explicit action, for each exact type:
 
-| Tool            | Visibility     | Input          | Effect                                                                                 |
-| --------------- | -------------- | -------------- | -------------------------------------------------------------------------------------- |
-| `show_note`     | `model`, `app` | `{}`           | Open the interactive editor view and return a plain-text summary with blocks           |
-| `read_entry`    | `model`, `app` | `{}`           | Read current `{title,text}`                                                            |
-| `update_note`   | `model`, `app` | `{title,text}` | Writable only: validate and update shared model in memory                              |
-| `session_state` | `app`          | `{}`           | Read `{ model, meta }` (`revision`, `confirmedCid`, `dirty`, `target`, `pendingDraft`) |
-| `save`          | `model`, `app` | `{expectCid?}` | Writable only: persist Checkpoint CID (CAS write-back to writable target URI)          |
-| `close`         | `app`          | `{}`           | Gracefully close session and submit `confirmedCid` (or `inputCid` if never saved)      |
-| `restore_draft` | `app`          | `{}`           | Conditional (when `pendingDraft` exists & writable): load local draft into memory      |
-| `discard_draft` | `app`          | `{}`           | Conditional (when `pendingDraft` exists): discard pending local draft                  |
-
-No arbitrary path, CID, Store, or secret is exposed.
-
-## Shared routing (separate explicit action)
-
-`register` and `open` require a selected Swarm and never use local associations.
-Inspect either note to obtain its exact type CID, then explicitly register both
-formats if desired:
-
-```powershell
+```sh
 ipab binding set TYPE_CID APP_CID --swarm URL_OR_ALIAS
 ipab open CONTENT_CID --swarm URL_OR_ALIAS
 ```
-
-Registration writes shared Names. Custom registration argv is **not supported**;
-Open passes only the content CID.
-
-## Validation and boundaries
-
-```sh
-pnpm --filter @ipab/open-note build
-pnpm --filter @ipab/open-note typecheck
-pnpm --filter @ipab/open-note test-ci
-pnpm --filter @ipab/open-note test
-```
-
-Unit/mock tests exercise exact dual-format codecs, bounded reads, invalid data,
-cancellation, entry-only saves, queries & operators, `save` Checkpoint & CAS
-conflict handling, `pendingDraft` recovery, `bootEditorView` UI rendering, and
-`runEditor` over `openChannel("ipab.mcp")`. Release E2E tests verify the built
-App CAR and note CARs over real `child.js` + `ContextServer` IPC and
-`openChannel("ipab.mcp")`.
-
-See [Open SDK](../../packages/open-sdk/README.md) for the declarative API and
-result lifecycle.
