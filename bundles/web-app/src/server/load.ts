@@ -10,6 +10,19 @@ import {
   type WebAppAsset,
   type WebAppModel,
 } from "../shared/model.js";
+import {
+  encodeStaticAssetUrl,
+  tryMountStaticAssets,
+  type StaticChannelHostLike,
+} from "./static-content.js";
+
+function isInlineCodeMime(mimeType: string): boolean {
+  return (
+    mimeType.startsWith("text/html") ||
+    mimeType.startsWith("text/javascript") ||
+    mimeType.startsWith("text/css")
+  );
+}
 
 function isTextMime(mimeType: string): boolean {
   return (
@@ -30,7 +43,10 @@ function decodeUtf8IfPossible(bytes: Uint8Array): string | null {
 
 export async function loadWebApp(
   bundle: OpenBundleReader,
-  options: { readonly signal?: AbortSignal } = {},
+  options: {
+    readonly signal?: AbortSignal;
+    readonly staticHost?: StaticChannelHostLike | null;
+  } = {},
 ): Promise<WebAppModel> {
   const signal = options.signal;
   signal?.throwIfAborted();
@@ -70,6 +86,13 @@ export async function loadWebApp(
     throw new Error(`Web App exceeds ${String(MAX_FILES)} static files.`);
   }
 
+  const staticMount = await tryMountStaticAssets(bundle.cid, {
+    ...(options.staticHost !== undefined
+      ? { context: options.staticHost }
+      : {}),
+    ...(signal ? { signal } : {}),
+  });
+
   const assets: WebAppAsset[] = [];
   let totalBytes = 0;
 
@@ -77,6 +100,18 @@ export async function loadWebApp(
     signal?.throwIfAborted();
     safePath(path);
     const mimeType = mimeTypeForPath(path)!;
+
+    if (staticMount !== null && !isInlineCodeMime(mimeType)) {
+      assets.push({
+        path,
+        mimeType,
+        encoding: "url",
+        content: encodeStaticAssetUrl(staticMount.baseUrl, path),
+        sizeBytes: 0,
+      });
+      continue;
+    }
+
     const rawBytes = await readOpenFile(
       await bundle.readFile(path, readOptions),
       Math.min(MAX_FILE_BYTES, MAX_TOTAL_BYTES - totalBytes),

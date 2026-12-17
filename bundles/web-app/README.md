@@ -107,9 +107,19 @@ is involved.
 - Supported assets: HTML/HTM, JS/MJS, CSS, JSON, TXT, SVG, PNG, JPEG, GIF, WebP,
   AVIF, ICO, WOFF/WOFF2, TTF/OTF, MP3/WAV/OGG and MP4/WebM. Control files and
   unknown suffixes are excluded.
-- Limits: descriptor 64 KiB, each static file 256 KiB, total static files 640
-  KiB, at most 256 static files (within the 1 MiB `ipab.mcp` frame budget).
-  Oversized content is rejected rather than truncated.
+- **Progressive `ipab.static` streaming (`assets` mode)**: when running on an
+  IPAB host that supports the `ipab.static` channel, non-code assets (images,
+  audio, video, fonts, JSON, text) are registered once with the Daemon and
+  streamed directly via loopback `/ui/s/<token>/a/<mountId>/...` with HTTP
+  `Range` (`206 Partial Content`) support—no Base64 inflation and no 256 KiB /
+  640 KiB cap on media files. HTML, CSS, and JS remain inlined so Inspect
+  overlays and multi-bubble selection keep working seamlessly. On older hosts
+  without `ipab.static` (such as `@ipab/cli@0.1.0-rc.25`), the container
+  automatically falls back to inline `data:` URIs.
+- Limits (inline code & fallback mode): descriptor 64 KiB, each inlined file 256
+  KiB, total inlined files 640 KiB, at most 256 static files (within the 1 MiB
+  `ipab.mcp` frame budget). Oversized inlined content is rejected rather than
+  truncated.
 - Read-only Viewer tools are `show_web_app`, `read_descriptor`, `session_state`,
   and `close`. Closing submits the original Content CID without modifying the
   Bundle.

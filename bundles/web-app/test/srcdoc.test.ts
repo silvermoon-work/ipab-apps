@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { WebAppModel } from "../src/shared/model.js";
+import { webAppAssetSchema, type WebAppModel } from "../src/shared/model.js";
 import {
   assetToDataUri,
   buildWebAppSrcdoc,
@@ -167,6 +167,45 @@ describe("Web App srcdoc compiler", { tags: ["unit"] }, () => {
         BASE_MODEL.assets.find((a) => a.path === "web/assets/pixel.png")!,
       ),
     ).toBe("data:image/png;base64,AAEC");
+
+    const streamUrl = `http://127.0.0.1:45678/ui/s/${"b".repeat(48)}/a/${"a".repeat(32)}/web/media/clip.mp4`;
+    const urlAsset = webAppAssetSchema.parse({
+      path: "web/media/clip.mp4",
+      mimeType: "video/mp4",
+      encoding: "url",
+      content: streamUrl,
+      sizeBytes: 0,
+    });
+    expect(assetToDataUri(urlAsset)).toBe(streamUrl);
+    expect(() =>
+      webAppAssetSchema.parse({
+        path: "web/media/clip.mp4",
+        mimeType: "video/mp4",
+        encoding: "url",
+        content: "https://example.com/clip.mp4",
+        sizeBytes: 0,
+      }),
+    ).toThrow(/loopback ipab\.static/);
+
+    const streamedHtml = buildWebAppSrcdoc(
+      {
+        ...BASE_MODEL,
+        assets: [
+          ...BASE_MODEL.assets,
+          urlAsset,
+          {
+            path: "web/video.html",
+            mimeType: "text/html; charset=utf-8",
+            encoding: "utf8",
+            content: '<video src="./media/clip.mp4" controls></video>',
+            sizeBytes: 42,
+          },
+        ],
+      },
+      "web/video.html",
+    );
+    expect(streamedHtml).toContain(`src="${streamUrl}"`);
+    expect(streamedHtml).toContain("nativeFetch(entry.content, init)");
   });
 
   it("handles inline module scripts, inline style url rewriting, and missing pages", () => {

@@ -45,6 +45,7 @@ function utf8ToBase64(text: string): string {
 }
 
 export function assetToDataUri(asset: WebAppAsset): string {
+  if (asset.encoding === "url") return asset.content;
   const mime = asset.mimeType.split(";", 1)[0]!.trim();
   const base64 =
     asset.encoding === "base64" ? asset.content : utf8ToBase64(asset.content);
@@ -297,7 +298,7 @@ function buildBootstrapScript(
 ): string {
   const manifest: Record<
     string,
-    { mimeType: string; encoding: "utf8" | "base64"; content: string }
+    { mimeType: string; encoding: "utf8" | "base64" | "url"; content: string }
   > = {};
   for (const asset of assets) {
     manifest[asset.path] = {
@@ -312,6 +313,7 @@ function buildBootstrapScript(
   );
   const runtime = `(() => {
   const { pagePath, assets } = ${payload};
+  const nativeFetch = window.fetch.bind(window);
   const schemeRe = /^(?:[a-z][a-z0-9+.-]*:|\\/\\/|\\/|#)/i;
   function resolvePath(raw) {
     if (typeof raw !== "string") return null;
@@ -338,7 +340,7 @@ function buildBootstrapScript(
     for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
     return out;
   }
-  window.fetch = async function(input) {
+  window.fetch = async function(input, init) {
     const raw = typeof input === "string" ? input : input instanceof URL ? input.href : input && typeof input.url === "string" ? input.url : "";
     const resolved = resolvePath(raw);
     if (!resolved) {
@@ -347,6 +349,9 @@ function buildBootstrapScript(
     const entry = Object.prototype.hasOwnProperty.call(assets, resolved) ? assets[resolved] : null;
     if (!entry) {
       return new Response("Not Found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
+    }
+    if (entry.encoding === "url") {
+      return nativeFetch(entry.content, init);
     }
     return new Response(decodeBytes(entry), { status: 200, headers: { "content-type": entry.mimeType } });
   };
