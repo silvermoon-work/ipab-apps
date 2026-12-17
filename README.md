@@ -1,7 +1,7 @@
 # IPAB Apps
 
-Official IPAB App Bundles (`system-console`, `open-note`, `template-viewer`,
-`web-app`), consuming published core `@ipab/*` packages from npm and releasing
+Official IPAB App Bundles (`system-console`, `template-viewer`, `web-app`),
+consuming published core `@ipab/*` packages from npm and releasing
 content-addressed `.car` artifacts via GitHub Releases. The `skills/ipab` skill
 lives in the core `silvermoon-work/ipab` repository.
 
@@ -9,8 +9,6 @@ lives in the core `silvermoon-work/ipab` repository.
 
 - [System Console](bundles/system-console/README.md) (`@ipab/system-console` ->
   `app.console.car`)
-- [Open Note](bundles/open-note/README.md) (`@ipab/open-note` ->
-  `app.open-note.car`)
 - [Template Viewer](bundles/template-viewer/README.md) (`@ipab/template-viewer`
   -> `app.template-viewer.car`)
 - [Web App](bundles/web-app/README.md) (`@ipab/web-app` -> `app.web-app.car`):

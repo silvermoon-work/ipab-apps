@@ -3,7 +3,6 @@ on:
   push:
     tags:
       - "system-console@*"
-      - "open-note@*"
       - "template-viewer@*"
       - "web-app@*"
   workflow_dispatch:
@@ -14,7 +13,6 @@ on:
         type: choice
         options:
           - system-console
-          - open-note
           - template-viewer
           - web-app
       version:
@@ -66,9 +64,6 @@ jobs:
           case "$TARGET" in
             system-console)
               ASSET="app.console.car"
-              ;;
-            open-note)
-              ASSET="app.open-note.car"
               ;;
             template-viewer)
               ASSET="app.template-viewer.car"

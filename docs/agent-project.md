@@ -1,6 +1,6 @@
 # Project Guidelines
 
-This repository hosts official IPAB App Bundles (`system-console`, `open-note`,
+This repository hosts official IPAB App Bundles (`system-console`,
 `template-viewer`, `web-app`), consuming published `@ipab/*` packages from npm.
 The `skills/ipab` skill lives in the core `silvermoon-work/ipab` repository.
 
