@@ -1,4 +1,4 @@
-# Web App (`@ipab/web-app`)
+# Web App Viewer (`@ipab/webapp-viewer`)
 
 A read-only MCP App container for static frontend applications. A Content
 Bundle's manifest points to a YAML descriptor; the descriptor points to an HTML
@@ -55,9 +55,9 @@ image, fetched JSON and a second page. Reload resets its in-memory state.
 From the repository root, using the configured Node and pnpm:
 
 ```powershell
-pnpm --filter @ipab/web-app build
-pnpm exec ipab bundle import .\bundles\web-app\dist\app.car
-pnpm exec ipab bundle import .\bundles\web-app\dist\demo.car
+pnpm --filter @ipab/webapp-viewer build
+pnpm exec ipab bundle import .\bundles\webapp-viewer\dist\app.car
+pnpm exec ipab bundle import .\bundles\webapp-viewer\dist\demo.car
 ```
 
 Use the CIDs returned by those imports:
@@ -70,15 +70,15 @@ To make `open` route this exact content type to the container, explicitly
 register it in the chosen Swarm:
 
 ```powershell
-pnpm exec ipab bundle inspect .\bundles\web-app\dist\demo.car --json
+pnpm exec ipab bundle inspect .\bundles\webapp-viewer\dist\demo.car --json
 pnpm exec ipab binding set TYPE_CID APP_CID --swarm URL_OR_ALIAS
 pnpm exec ipab open DEMO_CID --swarm URL_OR_ALIAS
 ```
 
 Build produces `dist/app.car`, `dist/app.source.car`, and `dist/demo.car`. It
 does not register, import, publish or pin anything in your normal Store. Release
-target `web-app@VERSION` delivers `app.web-app.car`; no npm package publication
-is involved.
+target `webapp-viewer@VERSION` delivers `app.webapp-viewer.car`; no npm package
+publication is involved.
 
 ## Runtime and isolation
 
@@ -98,19 +98,15 @@ is involved.
   Confirmed CID, with a concise **Reload** control. Citation-only and metadata
   updates preserve the running iframe; loading another Bundle resets to its
   entry.
-- `mountViewerSelection` supplies the bottom-right Citations dock and `[1]`,
-  `[2]` references, synchronized to the Agent through MCP Apps model context.
-  Header, title, page, status and stage expose all four `data-ipab-*`
-  attributes. `web-app:stage:WEB_PAGE_PATH` identifies the iframe stage; Agent
-  citations may attach a `region` (ratio or px coordinates relative to that
-  stage). The opaque iframe is deliberately not traversed: picking selects the
-  stage, not arbitrary elements inside the author page. This replaces the
-  previous custom in-frame selection toolbar without weakening the sandbox.
-  While picking, iframe pointer events are disabled so the stage can be
-  selected. Agent `set_citations` directives can replace highlights, expand the
-  panel, enable picking and focus a citation by locator or reference number.
-  Overlays (z-index 20) and dock (30) sit above the sticky header (10). DOM
-  changes call `syncDom()`; unmount disposes the controller.
+- `mountViewerSelection` (`strategy: { type: "custom" }`) supplies the
+  bottom-right Citations dock and `[1]`, `[2]` references, synchronized
+  bidirectionally with the sandboxed iframe picker over `postMessage` without
+  weakening iframe isolation (`sandbox="allow-scripts allow-forms"`). Humans can
+  pick arbitrary elements, right-click blocks, or highlight text inside the Web
+  App page; Agent `set_citations` directives highlight, expand the panel, enable
+  picking, and focus (or cross-page navigate to) elements inside the iframe
+  using `<pagePath>#<selector>` or CSS selectors. Overlays (z-index 20) and dock
+  (30) sit above the sticky header (10); unmount disposes the controller.
 - Supported assets: HTML/HTM, JS/MJS, CSS, JSON, TXT, SVG, PNG, JPEG, GIF, WebP,
   AVIF, ICO, WOFF/WOFF2, TTF/OTF, MP3/WAV/OGG and MP4/WebM. Control files and
   unknown suffixes are excluded.
@@ -138,8 +134,8 @@ receives persistence or write-back rights.
 ## Validation
 
 ```powershell
-pnpm --filter @ipab/web-app typecheck
-pnpm --filter @ipab/web-app test-ci
-pnpm --filter @ipab/web-app test-coverage
+pnpm --filter @ipab/webapp-viewer typecheck
+pnpm --filter @ipab/webapp-viewer test-ci
+pnpm --filter @ipab/webapp-viewer test-coverage
 pnpm check
 ```

@@ -374,7 +374,7 @@ describe("Web App view", { tags: ["mock"] }, () => {
     vi.mocked(bootViewer).mockResolvedValue({ dispose });
     const booted = await bootWebApp(root, { window, document });
     expect(bootViewer).toHaveBeenCalledWith({
-      appInfo: { name: "ipab-web-app", version: "0.0.0" },
+      appInfo: { name: "ipab-webapp-viewer", version: "0.0.0" },
       container: root,
       mount: mountWebAppView,
       window,

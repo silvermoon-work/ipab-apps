@@ -1,9 +1,9 @@
 # IPAB Apps
 
-Official IPAB App Bundles (`system-console`, `template-viewer`, `web-app`),
-consuming published core `@ipab/*` packages from npm and releasing
-content-addressed `.car` artifacts via GitHub Releases. The `skills/ipab` skill
-lives in the core `silvermoon-work/ipab` repository.
+Official IPAB App Bundles (`system-console`, `template-viewer`,
+`webapp-viewer`), consuming published core `@ipab/*` packages from npm and
+releasing content-addressed `.car` artifacts via GitHub Releases. The
+`skills/ipab` skill lives in the core `silvermoon-work/ipab` repository.
 
 ## Official Bundles
 
@@ -11,9 +11,9 @@ lives in the core `silvermoon-work/ipab` repository.
   `app.console.car`)
 - [Template Viewer](bundles/template-viewer/README.md) (`@ipab/template-viewer`
   -> `app.template-viewer.car`)
-- [Web App](bundles/web-app/README.md) (`@ipab/web-app` -> `app.web-app.car`):
-  runs YAML-described, Bundle-local static websites in an isolated MCP Apps
-  view.
+- [Web App Viewer](bundles/webapp-viewer/README.md) (`@ipab/webapp-viewer` ->
+  `app.webapp-viewer.car`): runs YAML-described, Bundle-local static websites in
+  an isolated MCP Apps view.
 
 ## Development
 

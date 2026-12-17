@@ -464,7 +464,7 @@ importers:
         specifier: 'catalog:'
         version: 5.1.0(@types/node@26.6.6)(@vitest/coverage-v8@5.1.0)(jsdom@26.1.0(supports-color@10.2.2))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(yaml@2.9.1))
 
-  bundles/web-app:
+  bundles/webapp-viewer:
     dependencies:
       '@ipab/bundle':
         specifier: 'catalog:'

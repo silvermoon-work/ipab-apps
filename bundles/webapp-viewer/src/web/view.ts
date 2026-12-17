@@ -10,7 +10,7 @@ import {
 import { webAppModelSchema, type WebAppModel } from "../shared/model.js";
 import { buildWebAppSrcdoc } from "../shared/srcdoc.js";
 
-const APP_NAME = "ipab-web-app";
+const APP_NAME = "ipab-webapp-viewer";
 const APP_VERSION = "0.0.0";
 
 interface IframeSelectionPayload {

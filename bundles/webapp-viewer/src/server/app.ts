@@ -11,7 +11,7 @@ import { loadWebApp } from "./load.js";
 
 export { supportedTypes } from "@ipab/viewer-sdk";
 
-export const VIEW_URI = "ui://ipab-web-app/viewer" as const;
+export const VIEW_URI = "ui://ipab-webapp-viewer/viewer" as const;
 export const VIEW_ASSET = "resources/mcp/viewer.html" as const;
 
 export const webAppBundleType: BundleType = webAppSchema;
@@ -85,7 +85,7 @@ export const readDescriptorQuery: ViewerQuery<
 };
 
 export const webAppViewer = defineViewer<WebAppModel>({
-  name: "ipab-web-app",
+  name: "ipab-webapp-viewer",
   version: "0.0.0",
   model: webAppModelSchema,
   codecs: [webAppCodec],
@@ -96,7 +96,7 @@ export const webAppViewer = defineViewer<WebAppModel>({
   views: [
     {
       resourceUri: VIEW_URI,
-      name: "web-app",
+      name: "webapp-viewer",
       description: "Isolated Bundle-local static Web App viewer.",
       entry: VIEW_ASSET,
     },
