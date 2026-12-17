@@ -120,7 +120,6 @@ describe("Web App view", { tags: ["mock"] }, () => {
     const onRender = vi.fn();
     const mounted = mountWebApp(root, SAMPLE_MODEL, { onRender });
     const frame = root.querySelector("iframe")!;
-    const stage = root.querySelector<HTMLElement>(".web-app-stage")!;
     const navigate = (
       path: string,
       source: Window | null = frame.contentWindow,
@@ -149,11 +148,13 @@ describe("Web App view", { tags: ["mock"] }, () => {
           source: frame.contentWindow,
         }),
       );
-      expect(stage.dataset.ipabTarget).toBe("web-app:stage:web/index.html");
+      expect(root.querySelector(".web-app-header span")?.textContent).toBe(
+        "web/index.html",
+      );
       navigate("web/pages/about.html");
       expect(frame.srcdoc).toContain("<h1>About</h1>");
-      expect(stage.dataset.ipabTarget).toBe(
-        "web-app:stage:web/pages/about.html",
+      expect(root.querySelector(".web-app-header span")?.textContent).toBe(
+        "web/pages/about.html",
       );
       frame.srcdoc = "";
       root.querySelector("button")!.click();
@@ -167,7 +168,7 @@ describe("Web App view", { tags: ["mock"] }, () => {
     expect(root.childElementCount).toBe(0);
   });
 
-  it("syncs human citations and Agent directives, preserves iframe state, and disposes selection", async () => {
+  it("bridges iframe element selections and Agent citations bidirectionally without resetting iframe state", async () => {
     const root = document.createElement("main");
     document.body.append(root);
     const { runtime, emit, listeners, hostListeners, scheduleModelContext } =
@@ -175,36 +176,20 @@ describe("Web App view", { tags: ["mock"] }, () => {
     const unmount = mountWebAppView(root, runtime);
     expect(unmount).toBeTypeOf("function");
     const selection = selectionState.current!;
-    const syncDom = vi.spyOn(selection, "syncDom");
     const dispose = vi.spyOn(selection, "dispose");
-    const stage = root.querySelector<HTMLElement>(".web-app-stage")!;
-    const title = root.querySelector<HTMLElement>("strong")!;
     const frame = root.querySelector("iframe")!;
     const shell = root.querySelector<HTMLElement>(".web-app-shell")!;
     const shadow = document.querySelector(
       "[data-ipab-selection-host]",
     )!.shadowRoot!;
-    const rect = new DOMRect(0, 60, 800, 500);
-    vi.spyOn(stage, "getBoundingClientRect").mockReturnValue(rect);
-    vi.spyOn(title, "getBoundingClientRect").mockReturnValue(
-      new DOMRect(0, 0, 100, 40),
-    );
-    const scroll = vi.fn();
-    stage.scrollIntoView = scroll;
+    const postMessage = vi.spyOn(frame.contentWindow!, "postMessage");
     try {
       const [selectionRuntime, options] =
         vi.mocked(mountViewerSelection).mock.calls[0]!;
       expect(selectionRuntime).toBe(runtime);
-      expect(options.strategy).toMatchObject({ type: "dom", root });
+      expect(options.strategy).toMatchObject({ type: "custom" });
       expect(options.position).toBe("bottom-right");
       expect(options.zIndex).toEqual({ overlay: 20, dock: 30 });
-      for (const node of root.querySelectorAll<HTMLElement>(
-        "[data-ipab-target]",
-      )) {
-        expect(node.dataset.ipabLabel).toBeTruthy();
-        expect(node.dataset.ipabKind).toBeTruthy();
-        expect(node.dataset.ipabExcerpt).toBeTruthy();
-      }
       expect(shell.dataset.theme).toBe("dark");
       for (const listener of hostListeners) listener({ theme: "" });
       expect(shell.dataset.theme).toBe("light");
@@ -212,24 +197,68 @@ describe("Web App view", { tags: ["mock"] }, () => {
         `Revision 0 · Clean · Confirmed ${CID}`,
       );
 
+      // Opening the picker activates select-mode inside the isolated iframe.
       shadow
         .querySelector<HTMLButtonElement>('[data-action="toggle-panel"]')!
         .click();
       expect(shell.dataset.picking).toBe("true");
-      title.dispatchEvent(
-        new MouseEvent("click", { bubbles: true, cancelable: true }),
+      expect(postMessage).toHaveBeenCalledWith(
+        { type: "ipab-web-app:set-select-mode", enabled: true },
+        "*",
       );
-      stage.dispatchEvent(
-        new MouseEvent("click", { bubbles: true, cancelable: true }),
+
+      // Human picks arbitrary elements inside the iframe.
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          data: {
+            type: "ipab-web-app:selections",
+            selections: [
+              {
+                id: "sel-1",
+                locator: "web/index.html#h1",
+                kind: "element",
+                pagePath: "web/index.html",
+                selector: "h1",
+                tag: "h1",
+                text: "Field counter",
+                htmlExcerpt: "<h1>Field counter</h1>",
+                rect: { x: 12, y: 20, width: 200, height: 32 },
+              },
+              {
+                id: "sel-2",
+                locator: "web/index.html#button#increment",
+                kind: "element",
+                pagePath: "web/index.html",
+                selector: "button#increment",
+                tag: "button",
+                text: "Add one",
+                htmlExcerpt: '<button id="increment">Add one</button>',
+                rect: { x: 12, y: 80, width: 110, height: 36 },
+              },
+            ],
+          },
+        }),
       );
       expect(selection.getSnapshot().items.map(({ ref }) => ref)).toEqual([
         1, 2,
       ]);
       expect(JSON.stringify(scheduleModelContext.mock.calls)).toContain("[1]");
-      expect(JSON.stringify(scheduleModelContext.mock.calls)).toContain("[2]");
       expect(JSON.stringify(scheduleModelContext.mock.calls)).toContain(
-        "web-app:stage:web/index.html",
+        "web/index.html#h1",
       );
+      expect(JSON.stringify(scheduleModelContext.mock.calls)).toContain(
+        "web/index.html#button#increment",
+      );
+
+      // Escape inside the iframe syncs picking state back to the host.
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: frame.contentWindow,
+          data: { type: "ipab-web-app:select-mode", enabled: false },
+        }),
+      );
+      expect(shell.dataset.picking).toBe("false");
 
       // Citation-only and metadata updates must not reset author-page JS state.
       frame.srcdoc = "<p>Live page state</p>";
@@ -241,25 +270,21 @@ describe("Web App view", { tags: ["mock"] }, () => {
       expect(root.querySelector('[role="status"]')?.textContent).toContain(
         "Revision 2 · Dirty",
       );
-      shadow
-        .querySelector<HTMLButtonElement>('[data-action="toggle-panel"]')!
-        .click();
-      expect(shell.dataset.picking).toBe("false");
-      expect(shadow.querySelector<HTMLElement>(".panel")!.hidden).toBe(true);
-      const region = {
-        x: 0.1,
-        y: 0.2,
-        width: 0.3,
-        height: 0.4,
-        unit: "ratio" as const,
-      };
+
+      postMessage.mockClear();
       emit({
         ...runtime.current,
         meta: {
           ...runtime.current.meta,
           citations: {
             seq: 1,
-            citations: [{ locator: stage.dataset.ipabTarget!, ref: 2, region }],
+            citations: [
+              {
+                locator: "web/index.html#button#increment",
+                ref: 2,
+                label: "Add one button",
+              },
+            ],
             panelOpen: true,
             picking: true,
             focus: 2,
@@ -269,30 +294,56 @@ describe("Web App view", { tags: ["mock"] }, () => {
       expect(selection.getSnapshot()).toMatchObject({
         expanded: true,
         picking: true,
-        items: [{ ref: 2, locator: stage.dataset.ipabTarget, region }],
+        items: [{ ref: 2, locator: "web/index.html#button#increment" }],
       });
-      expect(shadow.querySelector<HTMLElement>(".panel")!.hidden).toBe(false);
-      expect(shell.dataset.picking).toBe("true");
-      expect(shadow.querySelector('[data-focused="true"]')).not.toBeNull();
-      expect(scroll).toHaveBeenCalled();
-      const box = shadow.querySelector<HTMLElement>(".box-selected")!;
-      expect([
-        box.style.left,
-        box.style.top,
-        box.style.width,
-        box.style.height,
-      ]).toEqual(["80px", "160px", "240px", "200px"]);
-      expect(frame.srcdoc).toBe("<p>Live page state</p>");
-      expect(syncDom).toHaveBeenCalled();
-
-      window.dispatchEvent(
-        new MessageEvent("message", {
-          data: { type: "ipab-web-app:navigate", path: "web/pages/about.html" },
-          source: frame.contentWindow,
-        }),
+      expect(postMessage).toHaveBeenCalledWith(
+        {
+          type: "ipab-web-app:sync-citations",
+          citations: [
+            {
+              ref: 2,
+              locator: "web/index.html#button#increment",
+              selector: "button#increment",
+              label: "Add one button",
+            },
+          ],
+        },
+        "*",
       );
-      expect(selection.getSnapshot().items).toEqual([]);
-      expect(syncDom).toHaveBeenCalled();
+      expect(postMessage).toHaveBeenCalledWith(
+        {
+          type: "ipab-web-app:focus-citation",
+          locator: "web/index.html#button#increment",
+          selector: "button#increment",
+        },
+        "*",
+      );
+      expect(frame.srcdoc).toBe("<p>Live page state</p>");
+
+      // Focusing a citation on another page navigates and replays focus on load.
+      postMessage.mockClear();
+      emit({
+        ...runtime.current,
+        meta: {
+          ...runtime.current.meta,
+          citations: {
+            seq: 2,
+            citations: [{ locator: "web/pages/about.html#h1", ref: 1 }],
+            focus: "web/pages/about.html#h1",
+          },
+        },
+      });
+      expect(frame.srcdoc).toContain("<h1>About</h1>");
+      frame.dispatchEvent(new Event("load"));
+      expect(postMessage).toHaveBeenCalledWith(
+        {
+          type: "ipab-web-app:focus-citation",
+          locator: "web/pages/about.html#h1",
+          selector: "h1",
+        },
+        "*",
+      );
+
       emit({
         model: { ...SAMPLE_MODEL, bundleCid: "next-bundle" },
         meta: {
@@ -302,7 +353,6 @@ describe("Web App view", { tags: ["mock"] }, () => {
           bundle: { cid: "next-bundle", typeCid: CID },
         },
       });
-      expect(stage.dataset.ipabTarget).toBe("web-app:stage:web/index.html");
       expect(root.querySelector('[role="status"]')?.textContent).toContain(
         "Clean · Confirmed next-bundle",
       );

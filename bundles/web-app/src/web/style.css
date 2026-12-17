@@ -48,9 +48,6 @@ iframe {
   border: 0;
   background: #fff;
 }
-.web-app-shell[data-picking="true"] iframe {
-  pointer-events: none;
-}
 [role="alert"] {
   padding: 1rem;
   color: #a52132;

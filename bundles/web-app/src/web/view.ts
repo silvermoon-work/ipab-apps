@@ -3,6 +3,8 @@ import {
   mountViewerSelection,
   type BootViewerOptions,
   type ViewerRuntime,
+  type ViewerSelectionItem,
+  type ViewerSelectionTarget,
   type ViewerViewMount,
 } from "@ipab/viewer-sdk/view";
 import { webAppModelSchema, type WebAppModel } from "../shared/model.js";
@@ -11,31 +13,134 @@ import { buildWebAppSrcdoc } from "../shared/srcdoc.js";
 const APP_NAME = "ipab-web-app";
 const APP_VERSION = "0.0.0";
 
-function annotate(
-  element: HTMLElement,
-  target: string,
-  label: string,
-  kind: string,
-  excerpt: string,
-): void {
-  element.dataset.ipabTarget = target;
-  element.dataset.ipabLabel = label;
-  element.dataset.ipabKind = kind;
-  element.dataset.ipabExcerpt = excerpt;
+interface IframeSelectionPayload {
+  readonly id?: unknown;
+  readonly locator?: unknown;
+  readonly kind?: unknown;
+  readonly pagePath?: unknown;
+  readonly selector?: unknown;
+  readonly tag?: unknown;
+  readonly text?: unknown;
+  readonly htmlExcerpt?: unknown;
+  readonly rect?: unknown;
+}
+
+interface ParsedCitationTarget {
+  readonly pagePath: string;
+  readonly selector: string;
+}
+
+function parseCitationTarget(
+  locator: string,
+  currentPage: string,
+  htmlPages: ReadonlySet<string>,
+): ParsedCitationTarget {
+  const hashIdx = locator.indexOf("#");
+  if (hashIdx > 0) {
+    const maybePage = locator.slice(0, hashIdx);
+    const rest = locator.slice(hashIdx + 1);
+    if (htmlPages.has(maybePage)) {
+      const selector = rest.replace(/@text:[^@]+$/, "");
+      return { pagePath: maybePage, selector };
+    }
+  }
+  return {
+    pagePath: currentPage,
+    selector: locator.replace(/@text:[^@]+$/, ""),
+  };
+}
+
+function formatSelectionLabel(
+  selector: string,
+  tag: string,
+  text: string,
+): string {
+  const trimmed = text.trim();
+  if (trimmed) {
+    const shortText =
+      trimmed.length > 36 ? `${trimmed.slice(0, 35)}…` : trimmed;
+    return `${tag || selector}: ${shortText}`;
+  }
+  return selector || tag || "element";
+}
+
+function toViewerSelectionTarget(
+  raw: IframeSelectionPayload,
+  fallbackPage: string,
+): ViewerSelectionTarget | null {
+  const selector =
+    typeof raw.selector === "string" && raw.selector.trim()
+      ? raw.selector.trim()
+      : "";
+  if (!selector) return null;
+  const pagePath =
+    typeof raw.pagePath === "string" && raw.pagePath.trim()
+      ? raw.pagePath.trim()
+      : fallbackPage;
+  const kind = raw.kind === "text" ? "text" : "element";
+  const id = typeof raw.id === "string" && raw.id ? raw.id : "1";
+  const locator =
+    typeof raw.locator === "string" && raw.locator.trim()
+      ? raw.locator.trim()
+      : kind === "text"
+        ? `${pagePath}#${selector}@text:${id}`
+        : `${pagePath}#${selector}`;
+  const tag = typeof raw.tag === "string" ? raw.tag.trim() : "";
+  const text = typeof raw.text === "string" ? raw.text.trim() : "";
+  const htmlExcerpt =
+    typeof raw.htmlExcerpt === "string" ? raw.htmlExcerpt.trim() : "";
+  const excerpt = (text || htmlExcerpt).slice(0, 240);
+  const rect =
+    raw.rect && typeof raw.rect === "object"
+      ? (raw.rect as Record<string, unknown>)
+      : null;
+  const x = typeof rect?.x === "number" ? rect.x : null;
+  const y = typeof rect?.y === "number" ? rect.y : null;
+  const width = typeof rect?.width === "number" ? rect.width : null;
+  const height = typeof rect?.height === "number" ? rect.height : null;
+
+  return {
+    locator,
+    label: formatSelectionLabel(selector, tag, text),
+    kind,
+    ...(excerpt ? { excerpt } : {}),
+    ...(x !== null &&
+    y !== null &&
+    width !== null &&
+    height !== null &&
+    width > 0 &&
+    height > 0
+      ? { region: { x, y, width, height, unit: "px" as const } }
+      : {}),
+  };
+}
+
+export interface MountWebAppOptions {
+  readonly onRender?: () => void;
+  readonly onIframeSelections?: (
+    targets: readonly ViewerSelectionTarget[],
+  ) => void;
+  readonly onIframeSelectMode?: (enabled: boolean) => void;
 }
 
 export function mountWebApp(
   container: HTMLElement,
   value: unknown,
-  options: { readonly onRender?: () => void } = {},
+  options: MountWebAppOptions = {},
 ): {
   readonly update: (next: unknown) => void;
+  readonly setSelectMode: (enabled: boolean) => void;
+  readonly syncCitations: (items: readonly ViewerSelectionItem[]) => void;
+  readonly focusCitation: (locator: string) => void;
   readonly dispose: () => void;
 } {
   const doc = container.ownerDocument;
   const win = doc.defaultView;
   let model = webAppModelSchema.parse(value);
   let currentPage = model.descriptor.entry;
+  let selectMode = false;
+  let latestCitations: readonly ViewerSelectionItem[] = [];
+  let pendingFocus: string | null = null;
 
   const shell = doc.createElement("div");
   shell.className = "web-app-shell";
@@ -59,52 +164,105 @@ export function mountWebApp(
   shell.append(header, stage);
   container.replaceChildren(shell);
 
+  const htmlPages = () =>
+    new Set(
+      model.assets
+        .filter((asset) => asset.mimeType.startsWith("text/html"))
+        .map((asset) => asset.path),
+    );
+
+  const postToFrame = (message: Record<string, unknown>) => {
+    frame.contentWindow?.postMessage(message, "*");
+  };
+
+  const pushCitationsToFrame = () => {
+    const pages = htmlPages();
+    const mapped = latestCitations
+      .map((item) => {
+        const parsed = parseCitationTarget(item.locator, currentPage, pages);
+        if (parsed.pagePath !== currentPage || !parsed.selector) return null;
+        return {
+          ref: item.ref,
+          locator: item.locator,
+          selector: parsed.selector,
+          label: item.label,
+        };
+      })
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+    postToFrame({ type: "ipab-web-app:sync-citations", citations: mapped });
+  };
+
+  const sendFocusToFrame = (locator: string) => {
+    const parsed = parseCitationTarget(locator, currentPage, htmlPages());
+    if (parsed.pagePath !== currentPage) {
+      pendingFocus = locator;
+      renderPage(parsed.pagePath);
+      return;
+    }
+    postToFrame({
+      type: "ipab-web-app:focus-citation",
+      locator,
+      selector: parsed.selector,
+    });
+  };
+
   const renderPage = (pagePath: string) => {
     currentPage = pagePath;
     title.textContent = model.descriptor.title;
     page.textContent = pagePath;
     frame.title = model.descriptor.title;
-    annotate(
-      header,
-      "web-app:header",
-      "Web App",
-      "header",
-      model.descriptor.title,
-    );
-    annotate(title, "web-app:title", "Title", "text", model.descriptor.title);
-    annotate(page, "web-app:page", "Page", "text", pagePath);
-    annotate(
-      stage,
-      `web-app:stage:${pagePath}`,
-      model.descriptor.title,
-      "region",
-      `Page: ${pagePath}. Isolated iframe; regions are relative to this stage.`,
-    );
     frame.srcdoc = buildWebAppSrcdoc(model, pagePath);
     options.onRender?.();
   };
 
+  frame.addEventListener("load", () => {
+    if (selectMode) {
+      postToFrame({ type: "ipab-web-app:set-select-mode", enabled: true });
+    }
+    if (latestCitations.length > 0) {
+      pushCitationsToFrame();
+    }
+    if (pendingFocus) {
+      const target = pendingFocus;
+      pendingFocus = null;
+      sendFocusToFrame(target);
+    }
+  });
+
+  frame.addEventListener("mouseleave", () => {
+    postToFrame({ type: "ipab-web-app:hide-hover" });
+  });
+
   reload.addEventListener("click", () => {
     renderPage(currentPage);
   });
+
   const onMessage = (event: MessageEvent) => {
     if (event.source !== frame.contentWindow) return;
     const data: unknown = event.data;
-    if (
-      !data ||
-      typeof data !== "object" ||
-      !("type" in data) ||
-      data.type !== "ipab-web-app:navigate" ||
-      !("path" in data) ||
-      typeof data.path !== "string"
+    if (!data || typeof data !== "object" || !("type" in data)) return;
+    const msg = data as Record<string, unknown>;
+    if (msg.type === "ipab-web-app:navigate" && typeof msg.path === "string") {
+      const target = model.assets.find(
+        (asset) =>
+          asset.path === msg.path && asset.mimeType.startsWith("text/html"),
+      );
+      if (target) renderPage(target.path);
+    } else if (
+      msg.type === "ipab-web-app:selections" &&
+      Array.isArray(msg.selections)
     ) {
-      return;
+      const targets = (msg.selections as IframeSelectionPayload[])
+        .map((item) => toViewerSelectionTarget(item, currentPage))
+        .filter((item): item is ViewerSelectionTarget => item !== null);
+      options.onIframeSelections?.(targets);
+    } else if (
+      msg.type === "ipab-web-app:select-mode" &&
+      typeof msg.enabled === "boolean"
+    ) {
+      selectMode = msg.enabled;
+      options.onIframeSelectMode?.(msg.enabled);
     }
-    const target = model.assets.find(
-      (asset) =>
-        asset.path === data.path && asset.mimeType.startsWith("text/html"),
-    );
-    if (target) renderPage(target.path);
   };
   win?.addEventListener("message", onMessage);
   renderPage(currentPage);
@@ -123,6 +281,17 @@ export function mountWebApp(
         sameBundle && stillExists ? currentPage : model.descriptor.entry,
       );
     },
+    setSelectMode(enabled) {
+      selectMode = enabled;
+      postToFrame({ type: "ipab-web-app:set-select-mode", enabled });
+    },
+    syncCitations(items) {
+      latestCitations = items;
+      pushCitationsToFrame();
+    },
+    focusCitation(locator) {
+      sendFocusToFrame(locator);
+    },
     dispose() {
       win?.removeEventListener("message", onMessage);
       container.replaceChildren();
@@ -134,10 +303,15 @@ export const mountWebAppView: ViewerViewMount<WebAppModel, HTMLElement> = (
   container,
   runtime: ViewerRuntime<WebAppModel>,
 ) => {
-  let syncDom = () => {};
+  const selectionRef: {
+    current?: ReturnType<typeof mountViewerSelection>;
+  } = {};
   const mounted = mountWebApp(container, runtime.current.model, {
-    onRender: () => {
-      syncDom();
+    onIframeSelections(targets) {
+      selectionRef.current?.setTargets(targets);
+    },
+    onIframeSelectMode(enabled) {
+      selectionRef.current?.setPicking(enabled);
     },
   });
   const shell = container.querySelector<HTMLElement>(".web-app-shell")!;
@@ -146,28 +320,30 @@ export const mountWebAppView: ViewerViewMount<WebAppModel, HTMLElement> = (
     mounted.update(state.model);
     const { revision, dirty, confirmedCid } = state.meta;
     status.textContent = `Revision ${String(revision)} · ${dirty ? "Dirty" : "Clean"} · Confirmed ${confirmedCid}`;
-    annotate(status, "web-app:status", "Status", "status", status.textContent);
   };
   applyState(runtime.current);
   const unsubState = runtime.subscribe((next) => {
     applyState(next);
-    syncDom();
   });
   const selection = mountViewerSelection(runtime, {
     strategy: {
-      type: "dom",
-      root: container,
+      type: "custom",
       onPickingChange(picking) {
         shell.dataset.picking = String(picking);
+        mounted.setSelectMode(picking);
+      },
+      onSelectionsChange(items) {
+        mounted.syncCitations(items);
+      },
+      onFocusTarget(locator) {
+        mounted.focusCitation(locator);
       },
     },
     document: container.ownerDocument,
     position: "bottom-right",
     zIndex: { overlay: 20, dock: 30 },
   });
-  syncDom = () => {
-    selection.syncDom();
-  };
+  selectionRef.current = selection;
   const applyTheme = (context: typeof runtime.hostContext) => {
     shell.dataset.theme =
       typeof context.theme === "string" && context.theme.length > 0
