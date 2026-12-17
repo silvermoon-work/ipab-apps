@@ -4,12 +4,15 @@ Unified IPAB System Console App Bundle covering Runtime & Sessions, Swarm & Hub
 Connections, Storage & Retention Attribution, and Client Write Conflict
 Diagnostics.
 
-- **Built-in CAR delivery**: packaged with `@ipab/cli` at
-  `apps/cli/dist/builtins/app.system-console.car` via
-  `apps/cli/src/builtin-apps.ts` and `builtins.ts`.
+- **CAR delivery**: released separately as `app.console.car` from this
+  repository; import it and configure `console.cid` before using the protected
+  `builtin://console` alias.
 - **Protected built-in name**: launch offline via `ipab exec builtin://console`
   or Daemon MCP
   `session_exec({ app: "builtin://console", openBrowser: false })`.
+- **Singleton**: `ipab.yaml` declares `session: { singleton: true }`. The Daemon
+  reuses the same App CID's active or detached exec session and coalesces
+  concurrent starts; ordinary undeclared Apps continue to start independently.
 - **Dual UI**: renders native MCP Apps UI inside Daemon `ui://ipab/session-host`
   and serves an independent loopback Web UI, sharing one typed query/close core.
 - **Embedded context**: embedded MCP sessions share the Console's live parent

@@ -2,6 +2,8 @@ entry: app.cjs
 resources:
   - mcp
   - console-config.json
+session:
+  singleton: true
 build:
   includeSource: true
   strategy: ipab-prebuild
