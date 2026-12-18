@@ -24,11 +24,12 @@ pnpm install
 pnpm check
 ```
 
-The SDK and core dependency baseline is `@ipab/*@0.1.0`, pinned in
-`pnpm-workspace.yaml`. Open SDK queries capture a model snapshot in FIFO order,
-then execute outside the write queue so slow queries do not block editing,
-saving, or closing. Query handlers performing asynchronous I/O must forward
-`ctx.signal` to it.
+The core dependency baseline is `@ipab/*@0.1.1` for `app-protocol`, `bundle`,
+`bundle-builder`, `cli`, and `ipfs-store`; SDK packages remain at `0.1.0`.
+Versions are pinned in `pnpm-workspace.yaml`. Open SDK queries capture a model
+snapshot in FIFO order, then execute outside the write queue so slow queries do
+not block editing, saving, or closing. Query handlers performing asynchronous
+I/O must forward `ctx.signal` to it.
 
 ## Releases
 

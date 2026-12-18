@@ -9,13 +9,13 @@ allowBuilds:
   esbuild: true
 
 catalog:
-  "@ipab/app-protocol": 0.1.0
+  "@ipab/app-protocol": 0.1.1
   "@ipab/app-sdk": 0.1.0
-  "@ipab/bundle": 0.1.0
-  "@ipab/bundle-builder": 0.1.0
+  "@ipab/bundle": 0.1.1
+  "@ipab/bundle-builder": 0.1.1
   "@ipab/bundle-preview-ui": 0.1.0
-  "@ipab/cli": 0.1.0
-  "@ipab/ipfs-store": 0.1.0
+  "@ipab/cli": 0.1.1
+  "@ipab/ipfs-store": 0.1.1
   "@ipab/mcp-apps-sdk": 0.1.0
   "@ipab/open-sdk": 0.1.0
   "@ipab/web-app-sdk": 0.1.0
@@ -47,14 +47,14 @@ catalog:
 minimumReleaseAgeExclude:
   - "@eslint/config-array@0.23.6"
   - eslint@10.15.0
-  - "@ipab/app-protocol@0.1.0"
+  - "@ipab/app-protocol@0.1.1"
   - "@ipab/app-sdk@0.1.0"
-  - "@ipab/bundle@0.1.0"
-  - "@ipab/bundle-builder@0.1.0"
+  - "@ipab/bundle@0.1.1"
+  - "@ipab/bundle-builder@0.1.1"
   - "@ipab/bundle-preview-ui@0.1.0"
-  - "@ipab/cli@0.1.0"
-  - "@ipab/hub-protocol@0.1.0"
-  - "@ipab/ipfs-store@0.1.0"
+  - "@ipab/cli@0.1.1"
+  - "@ipab/hub-protocol@0.1.1"
+  - "@ipab/ipfs-store@0.1.1"
   - "@ipab/mcp-apps-sdk@0.1.0"
   - "@ipab/open-sdk@0.1.0"
   - "@ipab/web-app-sdk@0.1.0"

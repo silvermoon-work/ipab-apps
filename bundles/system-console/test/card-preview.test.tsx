@@ -206,6 +206,81 @@ describe(
       vi.unstubAllGlobals();
     });
 
+    it("shows the host-resolved current Artifact title in list and cards without replacing the outer CID", async () => {
+      const outerCid = "bafyouterartifact";
+      const entry = makeEntry({
+        name: "bug-report",
+        path: "bug-report",
+        kind: "bundle",
+        cid: outerCid,
+        title: "Current Bug Title",
+        description: "Current Bug Description",
+        cardPreview: makePreview({
+          title: "Current Bug Title",
+          description: "Current Bug Description",
+          source: "manifest-fallback",
+        }),
+      });
+      const client = makeClient({ "": [entry] });
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+
+      try {
+        await act(async () => {
+          root.render(
+            createElement(ConsoleApp, {
+              initial: makeFilesBootstrap(),
+              client,
+              pollIntervalMs: 60_000,
+            }),
+          );
+          await flush();
+        });
+
+        const listRow = container.querySelector<HTMLElement>(
+          '[data-testid="finder-list"] [data-entry-path="bug-report"]',
+        )!;
+        expect(listRow.textContent).toContain("Current Bug Title");
+        expect(listRow.textContent).not.toContain("IPAB Data");
+        await act(async () => {
+          listRow.click();
+          await flush();
+        });
+        expect(client.fsStat).toHaveBeenCalledWith(
+          { identityKey: "local:builtin", path: "bug-report" },
+          expect.any(AbortSignal),
+        );
+        expect(container.textContent).toContain(outerCid);
+
+        await act(async () => {
+          container
+            .querySelector<HTMLButtonElement>('[data-view-mode="cards"]')!
+            .click();
+          await flush();
+        });
+        const card = container.querySelector<HTMLElement>(
+          '[data-testid="artifact-card"][data-entry-path="bug-report"]',
+        )!;
+        expect(card.querySelector(".artifact-card-title")?.textContent).toBe(
+          "Current Bug Title",
+        );
+        expect(card.querySelector(".artifact-card-desc")?.textContent).toBe(
+          "Current Bug Description",
+        );
+        expect(
+          card.querySelector(".artifact-card-cid")?.getAttribute("title"),
+        ).toBe(outerCid);
+        expect(card.textContent).not.toContain("IPAB Data");
+      } finally {
+        await act(async () => {
+          root.unmount();
+          await flush();
+        });
+        container.remove();
+      }
+    });
+
     it("toggles list/cards views, renders 40+ declarative cards with zero iframes, enforces explicit thumbnail.url, and falls back cleanly on img error (TC-C23)", async () => {
       const entries: ConsoleFsEntry[] = [];
 

@@ -10,6 +10,10 @@ Diagnostics.
 - **Protected built-in name**: launch offline via `ipab exec builtin://console`
   or Daemon MCP
   `session_exec({ app: "builtin://console", openBrowser: false })`.
+- **Artifact version titles**: requires `@ipab/cli@0.1.1` or newer on the host
+  to display the current content Bundle title for versioned Artifacts while
+  retaining the outer Artifact CID for identity and history. Upgrading the
+  Console Bundle alone does not update an older host.
 - **Dual UI**: renders native MCP Apps UI inside Daemon `ui://ipab/session-host`
   and serves an independent loopback Web UI, sharing one typed query/close core.
 - **Embedded context**: embedded MCP sessions share the Console's live parent
