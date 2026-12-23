@@ -20,6 +20,7 @@ import {
   orderedParameterNames,
   type TemplateBundleViewData,
 } from "../shared/model.js";
+import { TemplateContentStore } from "./chunk-store.js";
 import { loadTemplateBundle } from "./load.js";
 
 export { supportedTypes } from "@ipab/viewer-sdk";
@@ -92,6 +93,12 @@ const uiAssetChunkInputSchema = z
     part: z.number().int().min(0),
   })
   .strict();
+const templateFileChunkInputSchema = z
+  .object({
+    path: z.string().min(1).max(1024),
+    part: z.number().int().min(0),
+  })
+  .strict();
 
 export const templateViewStateSchema = z
   .object({
@@ -103,10 +110,20 @@ export const templateViewStateSchema = z
   })
   .strict();
 
-export const templateCodec: ViewerCodec<TemplateBundleViewData> = {
-  type: templateBundleType,
-  load: (bundle, ctx) => loadTemplateBundle(bundle, ctx),
-};
+export function createTemplateCodec(
+  contentStore?: TemplateContentStore,
+): ViewerCodec<TemplateBundleViewData> {
+  return {
+    type: templateBundleType,
+    async load(bundle, ctx) {
+      const model = await loadTemplateBundle(bundle, ctx);
+      return contentStore ? contentStore.indexModel(model) : model;
+    },
+  };
+}
+
+export const templateCodec: ViewerCodec<TemplateBundleViewData> =
+  createTemplateCodec();
 
 export function summarizeTemplate(
   data: TemplateBundleViewData,
@@ -187,17 +204,43 @@ export function createUiAssetChunkQuery(
   };
 }
 
+export function createReadTemplateChunkQuery(
+  contentStore: TemplateContentStore,
+): ViewerQuery<
+  TemplateBundleViewData,
+  { readonly path: string; readonly part: number }
+> {
+  return {
+    description:
+      "Read one base64-encoded chunk of an indexed project template file.",
+    input: templateFileChunkInputSchema,
+    execute(model, input) {
+      const chunk = contentStore.readChunk(
+        model.cid ?? "",
+        input.path,
+        input.part,
+      );
+      return {
+        content: [],
+        structuredContent: { ...chunk },
+      };
+    },
+  };
+}
+
 export function createTemplateViewer(
   readAsset?: UiAssetReader,
+  contentStore: TemplateContentStore = new TemplateContentStore(),
 ): ViewerDefinition<TemplateBundleViewData> {
   return defineViewer<TemplateBundleViewData>({
     name: "ipab-template-viewer",
     version: "0.0.0",
     model: templateViewDataModel,
-    codecs: [templateCodec],
+    codecs: [createTemplateCodec(contentStore)],
     queries: {
       show_template: showTemplateQuery,
       read_template: readTemplateQuery,
+      read_template_chunk: createReadTemplateChunkQuery(contentStore),
       ...(readAsset
         ? { ui_asset_chunk: createUiAssetChunkQuery(readAsset) }
         : {}),
@@ -228,7 +271,8 @@ export function createTemplateViewerKernelApp(): KernelApp {
     createServer: async (ctx) => {
       const { bundleCid } = parseViewerInput(ctx.argv);
       const loader = createKernelBundleLoader(ctx.kernel.client);
-      const viewer = createTemplateViewer(ctx.readAppAsset);
+      const contentStore = new TemplateContentStore();
+      const viewer = createTemplateViewer(ctx.readAppAsset, contentStore);
       const session = await createViewerSession({
         viewer,
         bundleCid,
@@ -236,6 +280,7 @@ export function createTemplateViewerKernelApp(): KernelApp {
         signal: ctx.kernel.signal,
       });
       const onAbort = () => {
+        contentStore.clear();
         void session.close().catch((error: unknown) => {
           console.error(error);
         });
@@ -249,6 +294,7 @@ export function createTemplateViewerKernelApp(): KernelApp {
       const origClose = server.close.bind(server);
       server.close = async () => {
         ctx.kernel.signal.removeEventListener("abort", onAbort);
+        contentStore.clear();
         await session.close();
         await origClose();
       };

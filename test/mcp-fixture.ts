@@ -160,17 +160,59 @@ export async function kernelFixture(): Promise<KernelTestFixture> {
   const startedSessions = new Set<string>();
   let decisionCounter = 0;
 
+  const SESSION_STOP_TIMEOUT_MS = 10_000;
+
+  const waitForSessionExit = async (
+    sessionId: string,
+    timeoutMs = SESSION_STOP_TIMEOUT_MS,
+  ): Promise<void> => {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const inspected = await client.session.inspect({ sessionId });
+      if (inspected.process.state.kind === "exited") {
+        return;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `Session ${sessionId} did not exit within ${String(timeoutMs)}ms (state=${inspected.process.state.kind})`,
+        );
+      }
+      await delay(50);
+    }
+  };
+
+  const stopSessionGracefully = async (
+    sessionId: string,
+    timeoutMs = SESSION_STOP_TIMEOUT_MS,
+  ): Promise<void> => {
+    const inspected = await client.session.inspect({ sessionId });
+    if (inspected.process.state.kind === "exited") {
+      startedSessions.delete(sessionId);
+      return;
+    }
+    await client.session.stop({ sessionId });
+    await waitForSessionExit(sessionId, timeoutMs);
+    startedSessions.delete(sessionId);
+  };
+
   const close = async () => {
     const errors: unknown[] = [];
     for (const sessionId of [...startedSessions]) {
-      startedSessions.delete(sessionId);
       try {
-        await client.session.stop({ sessionId });
-      } catch {
+        await stopSessionGracefully(sessionId);
+      } catch (stopError) {
+        errors.push(
+          new Error(
+            `Graceful stop failed for session ${sessionId}; falling back to kill`,
+            { cause: stopError },
+          ),
+        );
         try {
           await client.session.kill({ sessionId });
-        } catch {
-          // Best-effort session cleanup.
+          await waitForSessionExit(sessionId, 5_000);
+          startedSessions.delete(sessionId);
+        } catch (killError) {
+          errors.push(killError);
         }
       }
     }
@@ -405,8 +447,7 @@ export async function kernelFixture(): Promise<KernelTestFixture> {
           })) as McpResourceReadResult;
         },
         async stop() {
-          startedSessions.delete(sessionId);
-          await client.session.stop({ sessionId });
+          await stopSessionGracefully(sessionId);
         },
       };
     };

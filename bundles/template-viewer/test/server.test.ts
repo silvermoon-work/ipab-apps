@@ -182,6 +182,7 @@ describe(
         expect(tools.map((tool) => tool.name)).toEqual([
           "show_template",
           "read_template",
+          "read_template_chunk",
           "set_citations",
           "get_view_state",
           "set_view_state",

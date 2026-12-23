@@ -61,6 +61,12 @@ export const webAppAssetSchema = z
     encoding: z.enum(["utf8", "base64"]),
     content: z.string(),
     sizeBytes: z.number().int().nonnegative(),
+    chunked: z.boolean().optional(),
+    chunkCount: z.number().int().positive().optional(),
+    contentSha256: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
   })
   .strict();
 

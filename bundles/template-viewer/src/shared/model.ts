@@ -22,6 +22,9 @@ export interface TemplateProjectFile {
   content: string;
   sizeBytes: number;
   truncated: boolean;
+  chunked?: boolean;
+  chunkCount?: number;
+  contentSha256?: string;
 }
 
 export interface TemplateBundleViewData {

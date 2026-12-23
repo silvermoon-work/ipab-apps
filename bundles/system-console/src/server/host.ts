@@ -228,7 +228,7 @@ export class ConsoleEventTracker {
       try {
         const stream = client.subscribeEvents({
           topics: SUBSCRIBED_TOPICS,
-          sessions: [],
+          sessions: ["*"],
           ...(this.lastCursor !== null ? { lastEventId: this.lastCursor } : {}),
           signal: this.signal,
         });

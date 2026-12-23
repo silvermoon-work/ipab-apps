@@ -19,6 +19,7 @@ import {
   webAppViewStateSchema,
   type WebAppModel,
 } from "../shared/model.js";
+import { WebAppContentStore } from "./chunk-store.js";
 import { loadWebApp } from "./load.js";
 
 export { supportedTypes } from "@ipab/viewer-sdk";
@@ -36,6 +37,12 @@ export const webAppBundleType: BundleType = webAppSchema;
 const emptyInputSchema = z.object({}).strict();
 const uiAssetChunkInputSchema = z
   .object({
+    part: z.number().int().min(0),
+  })
+  .strict();
+const readAssetChunkInputSchema = z
+  .object({
+    path: z.string().min(1).max(1024),
     part: z.number().int().min(0),
   })
   .strict();
@@ -171,18 +178,48 @@ export function createUiAssetChunkQuery(
   };
 }
 
+export function createReadAssetChunkQuery(
+  contentStore: WebAppContentStore,
+): ViewerQuery<WebAppModel, { readonly path: string; readonly part: number }> {
+  return {
+    description:
+      "Read one base64 data chunk of an indexed Web App asset in the active session.",
+    input: readAssetChunkInputSchema,
+    execute(model, input) {
+      const chunk = contentStore.readChunk(
+        model.bundleCid,
+        input.path,
+        input.part,
+      );
+      return {
+        content: [],
+        structuredContent: { ...chunk },
+      };
+    },
+  };
+}
+
 export const uiAssetChunkQuery = createUiAssetChunkQuery();
 
-export function createWebAppViewer(readAsset?: UiAssetReader) {
+export function createWebAppViewer(
+  readAsset?: UiAssetReader,
+  contentStore = new WebAppContentStore(),
+) {
+  const codec: ViewerCodec<WebAppModel> = {
+    type: webAppBundleType,
+    load: async (bundle, ctx) =>
+      contentStore.indexModel(await loadWebApp(bundle, ctx)),
+  };
   return defineViewer<WebAppModel>({
     name: "ipab-webapp-viewer",
     version: "0.0.0",
     model: webAppModelSchema,
-    codecs: [webAppCodec],
+    codecs: [codec],
     queries: {
       show_web_app: showWebAppQuery,
       read_descriptor: readDescriptorQuery,
       ui_asset_chunk: createUiAssetChunkQuery(readAsset),
+      read_asset_chunk: createReadAssetChunkQuery(contentStore),
     },
     views: [
       {
@@ -210,7 +247,8 @@ export function createWebAppKernelApp() {
     createServer: async (ctx) => {
       const { bundleCid } = parseViewerInput(ctx.argv);
       const loader = createKernelBundleLoader(ctx.kernel.client);
-      const viewer = createWebAppViewer(ctx.readAppAsset);
+      const contentStore = new WebAppContentStore();
+      const viewer = createWebAppViewer(ctx.readAppAsset, contentStore);
       const session = await createViewerSession({
         viewer,
         bundleCid,
@@ -218,6 +256,7 @@ export function createWebAppKernelApp() {
         signal: ctx.kernel.signal,
       });
       const onAbort = () => {
+        contentStore.clear();
         void session.close().catch((error: unknown) => {
           console.error(error);
         });
@@ -231,6 +270,7 @@ export function createWebAppKernelApp() {
       const origClose = server.close.bind(server);
       server.close = async () => {
         ctx.kernel.signal.removeEventListener("abort", onAbort);
+        contentStore.clear();
         await session.close();
         await origClose();
       };

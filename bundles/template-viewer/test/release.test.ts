@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,6 +6,11 @@ import { describe, expect, it } from "vitest";
 import { writeBundleCar } from "../../../scripts/lib/build-app-car.mjs";
 import { kernelFixture } from "../../../test/mcp-fixture.js";
 import { VIEWER_RESOURCE_URI } from "../src/server/app.js";
+import {
+  hasChunkedTemplateFiles,
+  hydrateTemplateModel,
+} from "../src/shared/chunking.js";
+import type { TemplateBundleViewData } from "../src/shared/model.js";
 
 const appCar = fileURLToPath(new URL("../dist/app.car", import.meta.url));
 const fixtureDir = fileURLToPath(new URL("./fixtures/node", import.meta.url));
@@ -15,7 +20,7 @@ describe(
   { tags: ["release-e2e"] },
   () => {
     it(
-      "imports template fixture and app CARs, opens read-only viewer session, serves MCP tools/UI within payload budget, and stops cleanly",
+      "imports template fixture and app CARs, exercises view state and citations, serves MCP tools/UI within payload budget, and stops cleanly",
       { timeout: 60_000 },
       async () => {
         const work = await mkdtemp(join(tmpdir(), "ipab-template-e2e-"));
@@ -49,6 +54,70 @@ describe(
               model: { cid: templateCid },
             });
 
+            // View state read/write round-trip
+            const initialViewState = await session.callTool(
+              "get_view_state",
+              {},
+            );
+            expect(initialViewState.isError).not.toBe(true);
+            expect(initialViewState.structuredContent).toMatchObject({
+              viewStateSeq: 0,
+            });
+            const initialState = (
+              initialViewState.structuredContent as {
+                viewState: {
+                  inputs: Record<string, string>;
+                  selectedPath: string;
+                  viewMode: string;
+                  shell: string;
+                  targetDir: string;
+                };
+              }
+            ).viewState;
+
+            const updatedState = {
+              inputs: { ...initialState.inputs, name: "e2e-template-app" },
+              selectedPath: initialState.selectedPath,
+              viewMode: "split",
+              shell: "posix",
+              targetDir: "./generated",
+            };
+            const setRes = await session.callTool("set_view_state", {
+              state: updatedState,
+            });
+            expect(setRes.isError).not.toBe(true);
+
+            const afterViewState = await session.callTool("get_view_state", {});
+            expect(afterViewState.isError).not.toBe(true);
+            expect(afterViewState.structuredContent).toMatchObject({
+              viewStateSeq: 1,
+              viewState: updatedState,
+            });
+
+            // Citations directive round-trip
+            const directive = {
+              citations: [
+                { locator: "template:overview", ref: 1 },
+                { locator: "parameter:name", ref: 2 },
+              ],
+              panelOpen: true,
+              picking: false,
+              focus: 1,
+              scroll: false,
+            };
+            const cited = await session.callTool("set_citations", directive);
+            expect(cited.isError).not.toBe(true);
+
+            const sessionState = await session.callTool("session_state", {});
+            expect(sessionState.isError).not.toBe(true);
+            expect(sessionState.structuredContent).toMatchObject({
+              meta: {
+                viewStateSeq: 1,
+                viewState: updatedState,
+                citations: { seq: 1, ...directive },
+              },
+            });
+
             const view = await session.readResource(VIEWER_RESOURCE_URI);
             const viewHtml = view.contents[0]?.text ?? "";
             expect(viewHtml).toContain("<!doctype html>");
@@ -80,6 +149,85 @@ describe(
               chunkMeta.totalBytes,
             );
             expect(fullHtml).toContain('<div id="ipab-mcp-viewer"></div>');
+
+            await session.stop();
+          } finally {
+            await session.stop().catch(() => {});
+          }
+        } finally {
+          await fixture.close();
+          await rm(work, { recursive: true, force: true });
+        }
+      },
+    );
+
+    it(
+      "keeps session_state and read_template within 65536 bytes for an 80 KiB+ template and reassembles chunks",
+      { timeout: 60_000 },
+      async () => {
+        const work = await mkdtemp(join(tmpdir(), "ipab-template-large-e2e-"));
+        const fixture = await kernelFixture();
+        try {
+          const line =
+            "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\n";
+          const largeReadme = `# {{ name }}\n${line.repeat(1400)}\nLARGE-E2E-TAIL\n`;
+          const bundleDir = join(work, "bundle");
+          await cp(fixtureDir, bundleDir, { recursive: true });
+          await writeFile(
+            join(bundleDir, "project", "README.md.liquid"),
+            largeReadme,
+          );
+          const largeCarPath = join(work, "large-template.car");
+          await writeBundleCar(bundleDir, largeCarPath);
+
+          const appCid = await fixture.uploadCar(appCar);
+          const templateCid = await fixture.uploadCar(largeCarPath);
+          await fixture.approveApp(appCid);
+
+          const session = await fixture.startMcpSession(appCid, [
+            "--app-cid",
+            appCid,
+            templateCid,
+          ]);
+          try {
+            await session.initialize();
+
+            const state = await session.callTool("session_state", {});
+            expect(state.isError).not.toBe(true);
+            expect(
+              Buffer.byteLength(JSON.stringify(state), "utf8"),
+            ).toBeLessThanOrEqual(65_536);
+
+            const read = await session.callTool("read_template", {});
+            expect(read.isError).not.toBe(true);
+            expect(
+              Buffer.byteLength(JSON.stringify(read), "utf8"),
+            ).toBeLessThanOrEqual(65_536);
+
+            const indexedModel = (
+              state.structuredContent as { model: TemplateBundleViewData }
+            ).model;
+            expect(hasChunkedTemplateFiles(indexedModel)).toBe(true);
+
+            const hydrated = await hydrateTemplateModel(
+              indexedModel,
+              async (path, part) => {
+                const res = await session.callTool("read_template_chunk", {
+                  path,
+                  part,
+                });
+                expect(res.isError).not.toBe(true);
+                expect(
+                  Buffer.byteLength(JSON.stringify(res), "utf8"),
+                ).toBeLessThanOrEqual(65_536);
+                return res.structuredContent;
+              },
+            );
+
+            const readme = hydrated.files.find(
+              (file) => file.sourcePath === "project/README.md.liquid",
+            );
+            expect(readme?.content).toBe(largeReadme);
 
             await session.stop();
           } finally {

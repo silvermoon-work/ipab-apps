@@ -1,7 +1,18 @@
+import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { writeBundleCar } from "../../../scripts/lib/build-app-car.mjs";
 import { kernelFixture } from "../../../test/mcp-fixture.js";
 import { VIEW_URI } from "../src/server/app.js";
+import {
+  hasChunkedWebAppAssets,
+  hydrateWebAppModel,
+} from "../src/shared/chunking.js";
+import type { WebAppModel } from "../src/shared/model.js";
+
+const contentDir = fileURLToPath(new URL("../content", import.meta.url));
 
 const car = (name: string) =>
   fileURLToPath(new URL(`../dist/${name}.car`, import.meta.url));
@@ -94,6 +105,75 @@ describe("Web App CAR over real ipab-kernel", { tags: ["release-e2e"] }, () => {
         }
       } finally {
         await fixture.close();
+      }
+    },
+  );
+
+  it(
+    "keeps session_state within 65536 bytes for an 80 KiB+ ASCII entry web app and reassembles chunks",
+    { timeout: 60_000 },
+    async () => {
+      const work = await mkdtemp(join(tmpdir(), "ipab-webapp-large-e2e-"));
+      const fixture = await kernelFixture();
+      try {
+        const pad = "<p>0123456789abcdefghijklmnopqrstuvwxyz</p>\n";
+        const largeHtml = `<!doctype html><html><body>${pad.repeat(2100)}<footer id="tail">LARGE-WEBAPP-TAIL</footer></body></html>`;
+        const bundleDir = join(work, "bundle");
+        await cp(contentDir, bundleDir, { recursive: true });
+        await writeFile(join(bundleDir, "web", "index.html"), largeHtml);
+        const largeCarPath = join(work, "large-webapp.car");
+        await writeBundleCar(bundleDir, largeCarPath);
+
+        const appCid = await fixture.uploadCar(car("app"));
+        const bundleCid = await fixture.uploadCar(largeCarPath);
+        await fixture.approveApp(appCid);
+
+        const session = await fixture.startMcpSession(appCid, [
+          "--app-cid",
+          appCid,
+          bundleCid,
+        ]);
+        try {
+          await session.initialize();
+
+          const state = await session.callTool("session_state", {});
+          expect(state.isError).not.toBe(true);
+          expect(
+            Buffer.byteLength(JSON.stringify(state), "utf8"),
+          ).toBeLessThanOrEqual(65_536);
+
+          const indexedModel = (
+            state.structuredContent as { model: WebAppModel }
+          ).model;
+          expect(hasChunkedWebAppAssets(indexedModel)).toBe(true);
+
+          const hydrated = await hydrateWebAppModel(
+            indexedModel,
+            async (path, part) => {
+              const res = await session.callTool("read_asset_chunk", {
+                path,
+                part,
+              });
+              expect(res.isError).not.toBe(true);
+              expect(
+                Buffer.byteLength(JSON.stringify(res), "utf8"),
+              ).toBeLessThanOrEqual(65_536);
+              return res.structuredContent;
+            },
+          );
+
+          const entry = hydrated.assets.find(
+            (a) => a.path === "web/index.html",
+          );
+          expect(entry?.content).toBe(largeHtml);
+
+          await session.stop();
+        } finally {
+          await session.stop().catch(() => {});
+        }
+      } finally {
+        await fixture.close();
+        await rm(work, { recursive: true, force: true });
       }
     },
   );

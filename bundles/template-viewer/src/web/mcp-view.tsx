@@ -11,6 +11,10 @@ import {
   type ViewerSelectionController,
 } from "@ipab/viewer-sdk/view";
 import {
+  hasChunkedTemplateFiles,
+  hydrateTemplateModel,
+} from "../shared/chunking.js";
+import {
   areTemplateViewStatesEqual,
   isTemplateBundleViewData,
   isTemplateViewState,
@@ -58,13 +62,21 @@ export function McpTemplateApp({ runtime }: McpTemplateAppProps) {
     },
     [],
   );
+  const [rawModel, setRawModel] = useState<unknown>(
+    () => runtime.current.model,
+  );
   const [data, setData] = useState<TemplateBundleViewData | null>(() =>
-    isTemplateBundleViewData(runtime.current.model)
+    isTemplateBundleViewData(runtime.current.model) &&
+    !hasChunkedTemplateFiles(runtime.current.model)
       ? runtime.current.model
       : null,
   );
   const dataRef = useRef<TemplateBundleViewData | null>(data);
   dataRef.current = data;
+  const hydrationCacheRef = useRef<{
+    key: string;
+    model: TemplateBundleViewData;
+  } | null>(null);
   const [error, setError] = useState<string>(() =>
     isTemplateBundleViewData(runtime.current.model)
       ? ""
@@ -92,12 +104,13 @@ export function McpTemplateApp({ runtime }: McpTemplateAppProps) {
   useEffect(() => {
     const unsubState = runtime.subscribe((next) => {
       setMeta(next.meta);
-      if (isTemplateBundleViewData(next.model)) {
-        setData(next.model);
-        setError("");
-      } else {
+      setRawModel(next.model);
+      if (!isTemplateBundleViewData(next.model)) {
         setData(null);
         setError("Invalid template viewer payload.");
+      } else if (!hasChunkedTemplateFiles(next.model)) {
+        setData(next.model);
+        setError("");
       }
     });
     const unsubHost = runtime.subscribeHostContext((context) => {
@@ -108,6 +121,47 @@ export function McpTemplateApp({ runtime }: McpTemplateAppProps) {
       unsubHost();
     };
   }, [runtime]);
+
+  useEffect(() => {
+    if (
+      !isTemplateBundleViewData(rawModel) ||
+      !hasChunkedTemplateFiles(rawModel)
+    ) {
+      return;
+    }
+    const cacheKey = `${rawModel.cid ?? rawModel.sourceLabel}:${rawModel.files.map((f) => `${f.sourcePath}:${f.contentSha256 ?? ""}`).join("|")}`;
+    const cached = hydrationCacheRef.current;
+    if (cached && cached.key === cacheKey) {
+      setData(cached.model);
+      setError("");
+      return;
+    }
+    let cancelled = false;
+    setData(null);
+    setError("");
+    void hydrateTemplateModel(rawModel, (path, part) =>
+      runtime.query("read_template_chunk", { path, part }),
+    ).then(
+      (hydrated) => {
+        if (cancelled) return;
+        hydrationCacheRef.current = { key: cacheKey, model: hydrated };
+        setData(hydrated);
+        setError("");
+      },
+      (reason: unknown) => {
+        if (cancelled) return;
+        setData(null);
+        setError(
+          reason instanceof Error
+            ? reason.message
+            : "Failed to load template file chunks.",
+        );
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [rawModel, runtime]);
 
   useEffect(() => {
     const root = selectionRoot.current;

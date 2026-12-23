@@ -56,6 +56,7 @@ describe("Web App read-only Viewer MCP contract", { tags: ["unit"] }, () => {
         "show_web_app",
         "read_descriptor",
         "ui_asset_chunk",
+        "read_asset_chunk",
         "set_citations",
         "get_view_state",
         "set_view_state",

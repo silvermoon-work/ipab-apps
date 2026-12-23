@@ -8,6 +8,10 @@ import {
   type ViewerViewMount,
 } from "@ipab/viewer-sdk/view";
 import {
+  hasChunkedWebAppAssets,
+  hydrateWebAppModel,
+} from "../shared/chunking.js";
+import {
   webAppModelSchema,
   webAppViewStateSchema,
   type WebAppModel,
@@ -347,11 +351,18 @@ export const mountWebAppView: ViewerViewMount<WebAppModel, HTMLElement> = (
   const status = container.querySelector<HTMLElement>(".web-app-status")!;
   let lastBundleCid: string | undefined;
   let lastViewStateSeq: number | undefined;
-  const applyState = (state: typeof runtime.current) => {
+  let hydrationSeq = 0;
+  let disposed = false;
+  const hydratedModels = new Map<string, WebAppModel>();
+
+  const commitResolvedModel = (
+    state: typeof runtime.current,
+    resolvedModel: WebAppModel,
+  ) => {
     const bundleChanged =
-      lastBundleCid !== undefined && lastBundleCid !== state.model.bundleCid;
-    lastBundleCid = state.model.bundleCid;
-    mounted.update(state.model);
+      lastBundleCid !== undefined && lastBundleCid !== resolvedModel.bundleCid;
+    lastBundleCid = resolvedModel.bundleCid;
+    mounted.update(resolvedModel);
     const seqChanged = state.meta.viewStateSeq !== lastViewStateSeq;
     lastViewStateSeq = state.meta.viewStateSeq;
     if (!bundleChanged || seqChanged) {
@@ -364,6 +375,35 @@ export const mountWebAppView: ViewerViewMount<WebAppModel, HTMLElement> = (
     }
     const { revision, bundleCid } = state.meta;
     status.textContent = `Revision ${String(revision)} · Read-only · ${bundleCid}`;
+  };
+
+  const applyState = (state: typeof runtime.current) => {
+    if (!hasChunkedWebAppAssets(state.model)) {
+      hydrationSeq += 1;
+      commitResolvedModel(state, state.model);
+      return;
+    }
+    const cached = hydratedModels.get(state.model.bundleCid);
+    if (cached) {
+      commitResolvedModel(state, cached);
+      return;
+    }
+    const seq = ++hydrationSeq;
+    status.textContent = `Loading Web App assets… · ${state.meta.bundleCid}`;
+    void hydrateWebAppModel(state.model, (path, part) =>
+      runtime.query("read_asset_chunk", { path, part }),
+    ).then(
+      (hydrated) => {
+        if (disposed || seq !== hydrationSeq) return;
+        hydratedModels.set(hydrated.bundleCid, hydrated);
+        commitResolvedModel(state, hydrated);
+      },
+      (error: unknown) => {
+        if (disposed || seq !== hydrationSeq) return;
+        const message = error instanceof Error ? error.message : String(error);
+        status.textContent = `Failed to load Web App assets: ${message}`;
+      },
+    );
   };
   applyState(runtime.current);
   const unsubState = runtime.subscribe((next) => {
@@ -398,6 +438,8 @@ export const mountWebAppView: ViewerViewMount<WebAppModel, HTMLElement> = (
   const unsubHost = runtime.subscribeHostContext(applyTheme);
 
   return () => {
+    disposed = true;
+    hydrationSeq += 1;
     unsubState();
     unsubHost();
     selection.dispose();
