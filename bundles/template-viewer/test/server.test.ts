@@ -17,6 +17,7 @@ import {
   guardViewerSessionPayloadBudget,
   MAX_KERNEL_PAYLOAD_BYTES,
   MCP_VIEWER_ASSET_PATH,
+  parseTemplateViewerArgv,
   readUiAssetChunk,
   supportedTypes,
   templateBundleType,
@@ -125,6 +126,33 @@ describe("Template Viewer MCP App startup", { tags: ["mock"] }, () => {
         notify: expect.any(Function) as unknown,
         stop: expect.any(Function) as unknown,
       }),
+    );
+  });
+
+  it("ignores --ipab-* L1 host launch markers while keeping strict argv validation", () => {
+    expect(
+      parseTemplateViewerArgv([
+        SAMPLE_CID,
+        "--ipab-run-id=11111111-1111-4111-8111-111111111111",
+        "--ipab-activity-id=22222222-2222-4222-8222-222222222222",
+      ]),
+    ).toEqual({ bundleCid: SAMPLE_CID });
+    expect(
+      parseTemplateViewerArgv([
+        "--ipab-run-id=run-1",
+        "--no-open",
+        SAMPLE_CID,
+        "--ipab-extra=1",
+      ]),
+    ).toEqual({ bundleCid: SAMPLE_CID });
+    expect(() =>
+      parseTemplateViewerArgv([SAMPLE_CID, "--ipab-run-id=run-1", "--unknown"]),
+    ).toThrow(/Expected exactly one content Bundle CID/);
+    expect(() => parseTemplateViewerArgv([SAMPLE_CID, "--ipab-"])).toThrow(
+      /Expected exactly one content Bundle CID/,
+    );
+    expect(() => parseTemplateViewerArgv(["--ipab-run-id=run-1"])).toThrow(
+      /Expected exactly one content Bundle CID/,
     );
   });
 

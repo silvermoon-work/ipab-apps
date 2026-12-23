@@ -373,7 +373,35 @@ describe("SystemConsoleService and MCP server", { tags: ["unit"] }, () => {
     const validCid =
       "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku";
     expect(parseConsoleArgv(["--app-cid", validCid])).toBe(validCid);
+    expect(
+      parseConsoleArgv([
+        "--app-cid",
+        validCid,
+        "--ipab-run-id=11111111-1111-4111-8111-111111111111",
+        "--ipab-activity-id=22222222-2222-4222-8222-222222222222",
+      ]),
+    ).toBe(validCid);
+    expect(
+      parseConsoleArgv(
+        ["--ipab-run-id=run-1", "--ipab-owner-id=owner-1", "--ipab-flag"],
+        validCid,
+      ),
+    ).toBe(validCid);
+    expect(() =>
+      parseConsoleArgv([
+        "--app-cid",
+        validCid,
+        "--ipab-run-id=run-1",
+        "--unknown-flag",
+      ]),
+    ).toThrow(ConsoleToolError);
+    expect(() => parseConsoleArgv(["--app-cid", validCid, "--ipab-"])).toThrow(
+      ConsoleToolError,
+    );
     expect(() => parseConsoleArgv(["--app-cid", validCid, "extra"])).toThrow(
+      ConsoleToolError,
+    );
+    expect(() => parseConsoleArgv(["--ipab-run-id=run-1"])).toThrow(
       ConsoleToolError,
     );
     expect(() => parseConsoleArgv([])).toThrow(ConsoleToolError);

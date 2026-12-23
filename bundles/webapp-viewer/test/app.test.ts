@@ -11,6 +11,7 @@ import {
   createWebAppViewer,
   guardViewerSessionPayloadBudget,
   MAX_KERNEL_PAYLOAD_BYTES,
+  parseWebAppViewerArgv,
   readUiAssetChunk,
   supportedTypes,
   VIEW_ASSET,
@@ -22,6 +23,33 @@ import { formatSelectionsModelContext } from "../src/shared/model.js";
 import { CID, makeBundle } from "./fixtures.js";
 
 describe("Web App read-only Viewer MCP contract", { tags: ["unit"] }, () => {
+  it("ignores --ipab-* L1 host launch markers while keeping strict argv validation", () => {
+    expect(
+      parseWebAppViewerArgv([
+        CID,
+        "--ipab-run-id=11111111-1111-4111-8111-111111111111",
+        "--ipab-activity-id=22222222-2222-4222-8222-222222222222",
+      ]),
+    ).toEqual({ bundleCid: CID });
+    expect(
+      parseWebAppViewerArgv([
+        "--ipab-run-id=run-1",
+        "--no-open",
+        CID,
+        "--ipab-extra=1",
+      ]),
+    ).toEqual({ bundleCid: CID });
+    expect(() =>
+      parseWebAppViewerArgv([CID, "--ipab-run-id=run-1", "--unknown"]),
+    ).toThrow(/Expected exactly one content Bundle CID/);
+    expect(() => parseWebAppViewerArgv([CID, "--ipab-"])).toThrow(
+      /Expected exactly one content Bundle CID/,
+    );
+    expect(() => parseWebAppViewerArgv(["--ipab-run-id=run-1"])).toThrow(
+      /Expected exactly one content Bundle CID/,
+    );
+  });
+
   it("exposes read-only viewer tools and ui:// view resource", async () => {
     expect("save" in webAppCodec).toBe(false);
     const declared = await supportedTypes(webAppViewer);

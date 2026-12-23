@@ -81,11 +81,20 @@ export async function readUiAssetChunk(
   };
 }
 
+const IPAB_HOST_MARKER_PATTERN = /^--ipab-[a-z0-9][a-z0-9-]*(?:=.*)?$/;
+
+export function stripIpabHostMarkers(argv: readonly string[]): string[] {
+  return argv.filter((arg) => !IPAB_HOST_MARKER_PATTERN.test(arg));
+}
+
 export function parseConsoleArgv(
   argv: readonly string[],
   explicitAppCid?: string,
 ): string {
-  const parsed = parseAppCidFromArgv(argv, explicitAppCid);
+  const parsed = parseAppCidFromArgv(
+    stripIpabHostMarkers(argv),
+    explicitAppCid,
+  );
   if (parsed.restArgv.length > 0) {
     throw new ConsoleToolError(
       "INVALID_ARGUMENT",
