@@ -1,9 +1,17 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { KernelApp } from "@ipab/app-sdk";
+import type { KernelClient } from "@ipab/kernel-client";
 import {
+  MAX_MCP_APP_ASSET_BYTES,
+  createAppAssetReader,
   createMcpAppServer,
   createMcpKernelApp,
   defineMcpApp,
+  normalizeAssetPath,
   parseAppCidFromArgv,
+  validateAppCid,
   type McpAppToolResult,
   type ReadAppAsset,
 } from "@ipab/mcp-apps-sdk";
@@ -26,6 +34,7 @@ import {
   ConsoleEventTracker,
   SystemConsoleService,
   classifyKernelError,
+  combineAbortSignals,
 } from "./host.js";
 
 export type UiAssetReader = (
@@ -82,6 +91,8 @@ export async function readUiAssetChunk(
 }
 
 const IPAB_HOST_MARKER_PATTERN = /^--ipab-[a-z0-9][a-z0-9-]*(?:=.*)?$/;
+const IPAB_RUN_ID_PREFIX = "--ipab-run-id=";
+const IPAB_ACTIVITY_ID_PREFIX = "--ipab-activity-id=";
 
 export function stripIpabHostMarkers(argv: readonly string[]): string[] {
   return argv.filter((arg) => !IPAB_HOST_MARKER_PATTERN.test(arg));
@@ -90,7 +101,7 @@ export function stripIpabHostMarkers(argv: readonly string[]): string[] {
 export function parseConsoleArgv(
   argv: readonly string[],
   explicitAppCid?: string,
-): string {
+): string | null {
   const parsed = parseAppCidFromArgv(
     stripIpabHostMarkers(argv),
     explicitAppCid,
@@ -101,13 +112,120 @@ export function parseConsoleArgv(
       `Unexpected system-console arguments: ${parsed.restArgv.join(" ")}`,
     );
   }
-  if (!parsed.appCid) {
-    throw new ConsoleToolError(
-      "INVALID_ARGUMENT",
-      'System Console requires "--app-cid <cid>".',
-    );
+  return parsed.appCid ?? null;
+}
+
+function findMarkerArg(
+  argv: readonly string[],
+  prefix: string,
+): string | undefined {
+  return argv.find(
+    (arg) => arg.startsWith(prefix) && arg.length > prefix.length,
+  );
+}
+
+function sameArgv(left: readonly string[], right: readonly string[]): boolean {
+  return (
+    left.length === right.length &&
+    left.every((value, index) => value === right[index])
+  );
+}
+
+type ListedProcess = Awaited<
+  ReturnType<KernelClient["session"]["list"]>
+>["processes"][number];
+
+function uniqueValidatedAppCid(
+  processes: readonly ListedProcess[],
+): string | null {
+  const unique = new Set<string>();
+  for (const proc of processes) {
+    try {
+      unique.add(validateAppCid(proc.appCid));
+    } catch {
+      return null;
+    }
   }
-  return parsed.appCid;
+  if (unique.size !== 1) {
+    return null;
+  }
+  for (const cid of unique) {
+    return cid;
+  }
+  return null;
+}
+
+export async function resolveFallbackAppCid(options: {
+  readonly client: KernelClient;
+  readonly argv: readonly string[];
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly signal?: AbortSignal;
+}): Promise<string | null> {
+  const envCid = options.env?.["IPAB_APP_CID"]?.trim();
+  if (envCid) {
+    try {
+      return validateAppCid(envCid);
+    } catch {
+      // Ignore malformed env fallback and continue to runtime session lookup.
+    }
+  }
+
+  let processes: readonly ListedProcess[];
+  try {
+    const listed = await options.client.session.list(
+      options.signal ? { signal: options.signal } : undefined,
+    );
+    processes = listed.processes;
+  } catch {
+    return null;
+  }
+
+  const live = processes.filter((proc) => proc.state.kind === "running");
+  const candidates = live.length > 0 ? live : processes;
+
+  const runMarker = findMarkerArg(options.argv, IPAB_RUN_ID_PREFIX);
+  if (runMarker) {
+    const resolved = uniqueValidatedAppCid(
+      candidates.filter((proc) => proc.argv.includes(runMarker)),
+    );
+    if (resolved) {
+      return resolved;
+    }
+  }
+
+  const activityMarker = findMarkerArg(options.argv, IPAB_ACTIVITY_ID_PREFIX);
+  if (activityMarker) {
+    const resolved = uniqueValidatedAppCid(
+      candidates.filter((proc) => proc.argv.includes(activityMarker)),
+    );
+    if (resolved) {
+      return resolved;
+    }
+  }
+
+  return uniqueValidatedAppCid(
+    candidates.filter((proc) => sameArgv(proc.argv, options.argv)),
+  );
+}
+
+export function createLocalAppAssetReader(
+  bundleRootDir: string,
+  defaultSignal?: AbortSignal,
+): ReadAppAsset {
+  const resolvedRoot = path.resolve(bundleRootDir);
+  return async (assetPath, options) => {
+    const normalized = normalizeAssetPath(assetPath);
+    const fullPath = path.resolve(resolvedRoot, normalized);
+    const signal = combineAbortSignals(defaultSignal, options?.signal);
+    const buf = await readFile(fullPath, signal ? { signal } : undefined);
+    if (buf.byteLength > MAX_MCP_APP_ASSET_BYTES) {
+      throw new ConsoleToolError(
+        "LIMIT_EXCEEDED",
+        `App asset "${normalized}" exceeds ${String(MAX_MCP_APP_ASSET_BYTES)} bytes.`,
+      );
+    }
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  };
 }
 
 function okResult(structuredContent: object): McpAppToolResult {
@@ -321,8 +439,26 @@ export function createSystemConsoleMcpServer(
 export function createSystemConsoleKernelApp(): KernelApp {
   let activeTracker: ConsoleEventTracker | undefined;
   return createMcpKernelApp({
-    createServer: (ctx) => {
-      const appCid = parseConsoleArgv(ctx.argv, ctx.appCid);
+    createServer: async (ctx) => {
+      const parsedAppCid = parseConsoleArgv(ctx.argv, ctx.appCid);
+      const appCid =
+        parsedAppCid ??
+        (await resolveFallbackAppCid({
+          client: ctx.kernel.client,
+          argv: ctx.kernel.argv,
+          env: process.env,
+          signal: ctx.kernel.signal,
+        }));
+      const readAppAsset =
+        ctx.readAppAsset ??
+        (appCid
+          ? createAppAssetReader(ctx.kernel.client, appCid, {
+              signal: ctx.kernel.signal,
+            })
+          : createLocalAppAssetReader(
+              path.dirname(fileURLToPath(import.meta.url)),
+              ctx.kernel.signal,
+            ));
       activeTracker = new ConsoleEventTracker({
         client: ctx.kernel.client,
         signal: ctx.kernel.signal,
@@ -338,7 +474,7 @@ export function createSystemConsoleKernelApp(): KernelApp {
       });
       return createSystemConsoleMcpServer({
         service,
-        ...(ctx.readAppAsset ? { readAppAsset: ctx.readAppAsset } : {}),
+        readAppAsset,
       });
     },
     onStop: async () => {

@@ -382,5 +382,84 @@ describe(
         await fixture.close();
       }
     }, 60_000);
+
+    it("launches built dist/app.car without --app-cid (default ipab exec) and serves MCP Apps UI", async () => {
+      expect(existsSync(APP_CAR_PATH)).toBe(true);
+      const fixture = await kernelFixture();
+      try {
+        const appCid = await fixture.uploadCar(APP_CAR_PATH);
+        await fixture.approveApp(appCid);
+
+        // Default L1 `ipab exec system-console` passes only --ipab-* host markers, no --app-cid.
+        const defaultExecSession = await fixture.startMcpSession(appCid, [
+          "--ipab-run-id=11111111-1111-4111-8111-111111111111",
+          "--ipab-activity-id=22222222-2222-4222-8222-222222222222",
+        ]);
+        try {
+          await defaultExecSession.initialize();
+          const resource =
+            await defaultExecSession.readResource(CONSOLE_VIEW_URI);
+          expect(resource.contents.length).toBe(1);
+          expect(resource.contents[0]?.mimeType).toBe(
+            "text/html;profile=mcp-app",
+          );
+          const defaultHtml = resource.contents[0]?.text ?? "";
+          expect(defaultHtml).toContain("<!doctype html>");
+          expect(defaultHtml).toContain("IPAB System Console");
+
+          const chunkRes = await defaultExecSession.callTool("ui_asset_chunk", {
+            part: 0,
+          });
+          expect(chunkRes.isError).toBeFalsy();
+          expect(
+            (chunkRes.structuredContent as { readonly count: number }).count,
+          ).toBeGreaterThan(0);
+
+          const overview = await defaultExecSession.callTool(
+            "kernel_overview",
+            {},
+          );
+          expect(overview.isError).toBeFalsy();
+          expect(
+            (
+              overview.structuredContent as {
+                readonly reachable: boolean;
+                readonly appCid: string | null;
+              }
+            ).reachable,
+          ).toBe(true);
+          expect(
+            (
+              overview.structuredContent as {
+                readonly appCid: string | null;
+              }
+            ).appCid,
+          ).toBe(appCid);
+        } finally {
+          await defaultExecSession.stop();
+        }
+
+        // Bare launch with empty argv (no --app-cid, no --ipab-* markers).
+        const bareSession = await fixture.startMcpSession(appCid, []);
+        try {
+          await bareSession.initialize();
+          const resource = await bareSession.readResource(CONSOLE_VIEW_URI);
+          expect(resource.contents.length).toBe(1);
+          const bareHtml = resource.contents[0]?.text ?? "";
+          expect(bareHtml).toContain("<!doctype html>");
+          expect(bareHtml).toContain("IPAB System Console");
+          const overview = await bareSession.callTool("kernel_overview", {});
+          expect(overview.isError).toBeFalsy();
+          expect(
+            (overview.structuredContent as { readonly appCid: string | null })
+              .appCid,
+          ).toBe(appCid);
+        } finally {
+          await bareSession.stop();
+        }
+      } finally {
+        await fixture.close();
+      }
+    }, 60_000);
   },
 );
