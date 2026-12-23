@@ -9,6 +9,7 @@ allowBuilds:
   esbuild: true
 
 catalog:
+  "@ipab/app-protocol": 0.3.0-rc.0
   "@ipab/app-sdk": 0.2.0-rc.0
   "@ipab/bundle": 0.2.0
   "@ipab/bundle-builder": 0.2.0
@@ -16,6 +17,7 @@ catalog:
   "@ipab/kernel-client": 0.3.0
   "@ipab/mcp-apps-sdk": 0.2.0-rc.0
   "@ipab/viewer-sdk": 0.3.0-rc.0
+  "@ipab/web-app-sdk": 0.2.0-rc.0
   "@modelcontextprotocol/sdk": 1.32.2
   "lucide-react": 1.88.0
   "radix-ui": 1.8.2
@@ -59,3 +61,4 @@ minimumReleaseAgeExclude:
   - "@ipab/kernel-win32-x64-msvc@0.3.0"
   - "@ipab/mcp-apps-sdk@0.2.0-rc.0"
   - "@ipab/viewer-sdk@0.3.0-rc.0"
+  - "@ipab/web-app-sdk@0.2.0-rc.0"

@@ -14,6 +14,8 @@ import {
   createTemplateViewer,
   createTemplateViewerKernelApp,
   createTemplateViewStateSchema,
+  guardViewerSessionPayloadBudget,
+  MAX_KERNEL_PAYLOAD_BYTES,
   MCP_VIEWER_ASSET_PATH,
   readUiAssetChunk,
   supportedTypes,
@@ -465,6 +467,211 @@ describe(
           targetDir: "./out",
         }).success,
       ).toBe(false);
+    });
+
+    it("enforces real candidate session_state budget across set_citations and set_view_state in both orders and rejects oversized citations", async () => {
+      const loader = await createMemoryLoader();
+      const baseState = {
+        inputs: { name: "demo", description: "" },
+        selectedPath: "README.md",
+        viewMode: "rendered" as const,
+        shell: "posix" as const,
+        targetDir: "./out",
+      };
+      const sixteenKiB = "a".repeat(16 * 1024);
+      const thirtyThreeKiB = "c".repeat(33 * 1024);
+      const sixtyFourKiB = "z".repeat(64 * 1024);
+
+      const makeCitation = (excerpt: string) => ({
+        locator: "README.md#L1",
+        label: "README.md",
+        excerpt,
+      });
+
+      const connectGuarded = async (budgetOverride?: number) => {
+        const viewer = createTemplateViewer();
+        const rawSession = await createViewerSession({
+          viewer,
+          bundleCid: SAMPLE_CID,
+          loader,
+        });
+        const session =
+          budgetOverride === undefined
+            ? guardViewerSessionPayloadBudget(rawSession)
+            : guardViewerSessionPayloadBudget(rawSession, budgetOverride);
+        const server = createViewerMcpServer(viewer, session, {
+          readAppAsset: () =>
+            Promise.resolve(new TextEncoder().encode("<html/>")),
+        });
+        const client = new Client({ name: "test-client", version: "1.0.0" });
+        const [clientTransport, serverTransport] =
+          InMemoryTransport.createLinkedPair();
+        await Promise.all([
+          server.connect(serverTransport),
+          client.connect(clientTransport),
+        ]);
+        return { session, server, client };
+      };
+
+      // Order A: 16 KiB set_citations first, then 16 KiB set_view_state must be rejected
+      {
+        const { session, server, client } = await connectGuarded();
+        try {
+          expect(session.status).toBe("open");
+          expect(session.revision).toBeGreaterThanOrEqual(0);
+          const unsub = session.subscribe(() => {});
+          unsub();
+
+          // Standalone 33 KiB and 64 KiB citations are rejected before commit
+          for (const largeExcerpt of [thirtyThreeKiB, sixtyFourKiB]) {
+            const rejected = await client.callTool({
+              name: "set_citations",
+              arguments: { citations: [makeCitation(largeExcerpt)] },
+            });
+            expect(rejected.isError).toBe(true);
+            const errText =
+              (rejected.content as { text?: string }[])[0]?.text ?? "";
+            expect(Buffer.byteLength(errText, "utf8")).toBeLessThan(512);
+          }
+
+          // Panel-only & clear citations work and advance seq normally
+          const panelRes = await client.callTool({
+            name: "set_citations",
+            arguments: { panelOpen: true, picking: false },
+          });
+          expect(panelRes.isError).not.toBe(true);
+          const clearRes = await client.callTool({
+            name: "set_citations",
+            arguments: { citations: [] },
+          });
+          expect(clearRes.isError).not.toBe(true);
+
+          // Set 16 KiB citations -> succeeds (seq 3)
+          const citOk = await client.callTool({
+            name: "set_citations",
+            arguments: {
+              citations: [makeCitation(sixteenKiB)],
+              panelOpen: true,
+              focus: "README.md#L1",
+              scroll: true,
+            },
+          });
+          expect(citOk.isError).not.toBe(true);
+          expect(
+            (citOk.structuredContent as { citations: { seq: number } })
+              .citations.seq,
+          ).toBe(3);
+
+          // Now 16 KiB inputs.name in set_view_state pushes combined session_state > 65536 -> rejected
+          const vsRejected = await client.callTool({
+            name: "set_view_state",
+            arguments: {
+              state: {
+                ...baseState,
+                inputs: { ...baseState.inputs, name: sixteenKiB },
+              },
+            },
+          });
+          expect(vsRejected.isError).toBe(true);
+          const vsErrText =
+            (vsRejected.content as { text?: string }[])[0]?.text ?? "";
+          expect(Buffer.byteLength(vsErrText, "utf8")).toBeLessThan(512);
+
+          // Verify prior viewStateSeq (0), citations.seq (3), and readable session_state
+          const afterVs = await client.callTool({
+            name: "get_view_state",
+            arguments: {},
+          });
+          expect(afterVs.isError).not.toBe(true);
+          expect(afterVs.structuredContent).toMatchObject({ viewStateSeq: 0 });
+
+          const afterSession = await client.callTool({
+            name: "session_state",
+            arguments: {},
+          });
+          expect(afterSession.isError).not.toBe(true);
+          expect(
+            Buffer.byteLength(JSON.stringify(afterSession), "utf8"),
+          ).toBeLessThanOrEqual(MAX_KERNEL_PAYLOAD_BYTES);
+          expect(afterSession.structuredContent).toMatchObject({
+            meta: {
+              viewStateSeq: 0,
+              citations: { seq: 3 },
+            },
+          });
+        } finally {
+          await client.close();
+          await server.close();
+          await session.close();
+          expect(session.status).toBe("closed");
+          expect(() => session.setCitations({ panelOpen: false })).toThrow();
+          expect(() => session.setViewState(baseState)).toThrow();
+        }
+      }
+
+      // Order B: 16 KiB set_view_state first, then 16 KiB set_citations must be rejected
+      {
+        const { session, server, client } = await connectGuarded();
+        try {
+          const vsOk = await client.callTool({
+            name: "set_view_state",
+            arguments: {
+              state: {
+                ...baseState,
+                inputs: { ...baseState.inputs, name: sixteenKiB },
+              },
+            },
+          });
+          expect(vsOk.isError).not.toBe(true);
+          expect(vsOk.structuredContent).toMatchObject({ viewStateSeq: 1 });
+
+          // Now 16 KiB citations pushes combined session_state > 65536 -> rejected
+          const citRejected = await client.callTool({
+            name: "set_citations",
+            arguments: { citations: [makeCitation(sixteenKiB)] },
+          });
+          expect(citRejected.isError).toBe(true);
+          const citErrText =
+            (citRejected.content as { text?: string }[])[0]?.text ?? "";
+          expect(Buffer.byteLength(citErrText, "utf8")).toBeLessThan(512);
+
+          // Verify citations stays null, viewStateSeq stays 1, session_state readable
+          const afterSession = await client.callTool({
+            name: "session_state",
+            arguments: {},
+          });
+          expect(afterSession.isError).not.toBe(true);
+          expect(
+            Buffer.byteLength(JSON.stringify(afterSession), "utf8"),
+          ).toBeLessThanOrEqual(MAX_KERNEL_PAYLOAD_BYTES);
+          expect(afterSession.structuredContent).toMatchObject({
+            meta: {
+              viewStateSeq: 1,
+              citations: null,
+            },
+          });
+        } finally {
+          await client.close();
+          await server.close();
+          await session.close();
+        }
+      }
+
+      // Cover direct viewStateBytes > maxResponseBytes rejection
+      {
+        const { session, server, client } = await connectGuarded(512);
+        try {
+          const vsRejected = await client.callTool({
+            name: "set_view_state",
+            arguments: { state: baseState },
+          });
+          expect(vsRejected.isError).toBe(true);
+        } finally {
+          await client.close();
+          await server.close();
+          await session.close();
+        }
+      }
     });
   },
 );

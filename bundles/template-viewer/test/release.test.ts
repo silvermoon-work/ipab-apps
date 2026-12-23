@@ -270,5 +270,129 @@ describe(
         }
       },
     );
+
+    it(
+      "rejects combined 16 KiB citations + 16 KiB viewState in both orders and 33 KiB citations while keeping session_state readable",
+      { timeout: 60_000 },
+      async () => {
+        const work = await mkdtemp(join(tmpdir(), "ipab-template-budget-e2e-"));
+        const fixture = await kernelFixture();
+        try {
+          const sampleCar = join(work, "sample-template.car");
+          await writeBundleCar(fixtureDir, sampleCar);
+
+          const appCid = await fixture.uploadCar(appCar);
+          const templateCid = await fixture.uploadCar(sampleCar);
+          await fixture.approveApp(appCid);
+
+          const sixteenKiB = "a".repeat(16 * 1024);
+          const thirtyThreeKiB = "c".repeat(33 * 1024);
+          const makeCitation = (excerpt: string) => ({
+            locator: "src/main.ts#L1",
+            label: "src/main.ts",
+            excerpt,
+          });
+          const makeViewState = (name: string) => ({
+            inputs: { name, description: "" },
+            selectedPath: "src/main.ts",
+            viewMode: "rendered" as const,
+            shell: "posix" as const,
+            targetDir: "./out",
+          });
+
+          // Session 1: 33 KiB citation rejected; then 16 KiB citation -> 16 KiB viewState rejected
+          const sessionA = await fixture.startMcpSession(appCid, [
+            "--app-cid",
+            appCid,
+            templateCid,
+          ]);
+          try {
+            await sessionA.initialize();
+
+            const hugeCit = await sessionA.callTool("set_citations", {
+              citations: [makeCitation(thirtyThreeKiB)],
+            });
+            expect(hugeCit.isError).toBe(true);
+
+            const cit16 = await sessionA.callTool("set_citations", {
+              citations: [makeCitation(sixteenKiB)],
+            });
+            expect(cit16.isError).not.toBe(true);
+            expect(cit16.structuredContent).toMatchObject({
+              citations: { seq: 1 },
+            });
+
+            const vs16 = await sessionA.callTool("set_view_state", {
+              state: makeViewState(sixteenKiB),
+            });
+            expect(vs16.isError).toBe(true);
+            const vs16Err =
+              (vs16.content as { text?: string }[])[0]?.text ?? "";
+            expect(vs16Err).toContain("budget");
+            expect(Buffer.byteLength(vs16Err, "utf8")).toBeLessThan(512);
+
+            const readbackA = await sessionA.callTool("session_state", {});
+            expect(readbackA.isError).not.toBe(true);
+            expect(
+              Buffer.byteLength(JSON.stringify(readbackA), "utf8"),
+            ).toBeLessThanOrEqual(65_536);
+            expect(readbackA.structuredContent).toMatchObject({
+              meta: {
+                viewStateSeq: 0,
+                citations: { seq: 1 },
+              },
+            });
+
+            await sessionA.stop();
+          } finally {
+            await sessionA.stop().catch(() => {});
+          }
+
+          // Session 2 (reverse order): 16 KiB viewState -> 16 KiB citation rejected
+          const sessionB = await fixture.startMcpSession(appCid, [
+            "--app-cid",
+            appCid,
+            templateCid,
+          ]);
+          try {
+            await sessionB.initialize();
+
+            const vs16 = await sessionB.callTool("set_view_state", {
+              state: makeViewState(sixteenKiB),
+            });
+            expect(vs16.isError).not.toBe(true);
+            expect(vs16.structuredContent).toMatchObject({ viewStateSeq: 1 });
+
+            const cit16 = await sessionB.callTool("set_citations", {
+              citations: [makeCitation(sixteenKiB)],
+            });
+            expect(cit16.isError).toBe(true);
+            const cit16Err =
+              (cit16.content as { text?: string }[])[0]?.text ?? "";
+            expect(cit16Err).toContain("budget");
+            expect(Buffer.byteLength(cit16Err, "utf8")).toBeLessThan(512);
+
+            const readbackB = await sessionB.callTool("session_state", {});
+            expect(readbackB.isError).not.toBe(true);
+            expect(
+              Buffer.byteLength(JSON.stringify(readbackB), "utf8"),
+            ).toBeLessThanOrEqual(65_536);
+            expect(readbackB.structuredContent).toMatchObject({
+              meta: {
+                viewStateSeq: 1,
+                citations: null,
+              },
+            });
+
+            await sessionB.stop();
+          } finally {
+            await sessionB.stop().catch(() => {});
+          }
+        } finally {
+          await fixture.close();
+          await rm(work, { recursive: true, force: true });
+        }
+      },
+    );
   },
 );

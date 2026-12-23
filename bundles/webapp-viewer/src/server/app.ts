@@ -21,8 +21,20 @@ import {
 } from "../shared/model.js";
 import { WebAppContentStore } from "./chunk-store.js";
 import { loadWebApp } from "./load.js";
+import {
+  guardViewerSessionPayloadBudget,
+  MAX_KERNEL_PAYLOAD_BYTES,
+  MAX_SAFE_RESPONSE_BYTES,
+  measureJsonRpcToolResultBytes,
+} from "./session-budget.js";
 
 export { supportedTypes } from "@ipab/viewer-sdk";
+export {
+  guardViewerSessionPayloadBudget,
+  MAX_KERNEL_PAYLOAD_BYTES,
+  MAX_SAFE_RESPONSE_BYTES,
+  measureJsonRpcToolResultBytes,
+};
 
 export const VIEW_URI = "ui://ipab-webapp-viewer/viewer" as const;
 export const VIEW_ASSET = "resources/mcp/viewer.html" as const;
@@ -249,12 +261,14 @@ export function createWebAppKernelApp() {
       const loader = createKernelBundleLoader(ctx.kernel.client);
       const contentStore = new WebAppContentStore();
       const viewer = createWebAppViewer(ctx.readAppAsset, contentStore);
-      const session = await createViewerSession({
-        viewer,
-        bundleCid,
-        loader,
-        signal: ctx.kernel.signal,
-      });
+      const session = guardViewerSessionPayloadBudget(
+        await createViewerSession({
+          viewer,
+          bundleCid,
+          loader,
+          signal: ctx.kernel.signal,
+        }),
+      );
       const onAbort = () => {
         contentStore.clear();
         void session.close().catch((error: unknown) => {

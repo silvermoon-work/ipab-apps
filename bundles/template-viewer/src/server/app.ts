@@ -22,8 +22,20 @@ import {
 } from "../shared/model.js";
 import { TemplateContentStore } from "./chunk-store.js";
 import { loadTemplateBundle } from "./load.js";
+import {
+  guardViewerSessionPayloadBudget,
+  MAX_KERNEL_PAYLOAD_BYTES,
+  MAX_SAFE_RESPONSE_BYTES,
+  measureJsonRpcToolResultBytes,
+} from "./session-budget.js";
 
 export { supportedTypes } from "@ipab/viewer-sdk";
+export {
+  guardViewerSessionPayloadBudget,
+  MAX_KERNEL_PAYLOAD_BYTES,
+  MAX_SAFE_RESPONSE_BYTES,
+  measureJsonRpcToolResultBytes,
+};
 
 export const VIEWER_RESOURCE_URI = "ui://ipab-template-viewer/viewer" as const;
 export const MCP_VIEWER_ASSET_PATH = "resources/mcp/viewer.html" as const;
@@ -100,11 +112,6 @@ const templateFileChunkInputSchema = z
   })
   .strict();
 
-export const MAX_KERNEL_PAYLOAD_BYTES = 65_536;
-const KERNEL_RESPONSE_SAFETY_MARGIN_BYTES = 1_024;
-const MAX_SAFE_RESPONSE_BYTES =
-  MAX_KERNEL_PAYLOAD_BYTES - KERNEL_RESPONSE_SAFETY_MARGIN_BYTES;
-
 interface LoadedTemplateValidationContext {
   readonly model: TemplateBundleViewData;
   readonly bundleCid: string;
@@ -123,22 +130,6 @@ const baseTemplateViewStateSchema = z
   .strict();
 
 type ValidatedTemplateViewState = z.infer<typeof baseTemplateViewStateSchema>;
-
-function measureJsonRpcToolResultBytes(
-  payload: Record<string, unknown>,
-  includeIsError: boolean,
-): number {
-  const response = {
-    jsonrpc: "2.0",
-    id: "00000000-0000-0000-0000-000000000000",
-    result: {
-      ...(includeIsError ? { isError: false } : {}),
-      content: [{ type: "text", text: JSON.stringify(payload) }],
-      structuredContent: payload,
-    },
-  };
-  return Buffer.byteLength(JSON.stringify(response), "utf8");
-}
 
 function validateTemplateViewState(
   state: ValidatedTemplateViewState,
@@ -171,7 +162,7 @@ function validateTemplateViewState(
   };
   const viewStateResponseBytes = measureJsonRpcToolResultBytes(
     viewStatePayload,
-    true,
+    { includeIsError: true },
   );
   if (viewStateResponseBytes > MAX_SAFE_RESPONSE_BYTES) {
     ctx.addIssue({
@@ -204,7 +195,7 @@ function validateTemplateViewState(
     };
     const sessionStateResponseBytes = measureJsonRpcToolResultBytes(
       sessionStatePayload,
-      false,
+      { includeIsError: false },
     );
     if (sessionStateResponseBytes > MAX_SAFE_RESPONSE_BYTES) {
       ctx.addIssue({
@@ -401,12 +392,14 @@ export function createTemplateViewerKernelApp(): KernelApp {
       const loader = createKernelBundleLoader(ctx.kernel.client);
       const contentStore = new TemplateContentStore();
       const viewer = createTemplateViewer(ctx.readAppAsset, contentStore);
-      const session = await createViewerSession({
-        viewer,
-        bundleCid,
-        loader,
-        signal: ctx.kernel.signal,
-      });
+      const session = guardViewerSessionPayloadBudget(
+        await createViewerSession({
+          viewer,
+          bundleCid,
+          loader,
+          signal: ctx.kernel.signal,
+        }),
+      );
       const onAbort = () => {
         contentStore.clear();
         void session.close().catch((error: unknown) => {

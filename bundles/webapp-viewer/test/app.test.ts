@@ -9,6 +9,8 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it, vi } from "vitest";
 import {
   createWebAppViewer,
+  guardViewerSessionPayloadBudget,
+  MAX_KERNEL_PAYLOAD_BYTES,
   readUiAssetChunk,
   supportedTypes,
   VIEW_ASSET,
@@ -247,5 +249,219 @@ describe("Web App read-only Viewer MCP contract", { tags: ["unit"] }, () => {
       '#2 section.hero "A very long selection tex..."',
     );
     expect(ctx.content[2]?.text).toContain("#3 img.logo\n");
+  });
+
+  it("enforces real candidate session_state budget across set_citations and set_view_state in both orders and rejects 33 KiB citations", async () => {
+    const bundle = await makeBundle();
+    const loader: ViewerBundleLoader = {
+      open: (cid: string) => Promise.resolve({ ...bundle, cid }),
+    };
+
+    const makeCitation = (excerpt: string) => ({
+      locator: "web/index.html#main",
+      label: "index.html",
+      excerpt,
+    });
+
+    const connectGuarded = async (budgetOverride?: number) => {
+      const viewer = createWebAppViewer();
+      const rawSession = await createViewerSession({
+        viewer,
+        bundleCid: CID,
+        loader,
+      });
+      const session =
+        budgetOverride === undefined
+          ? guardViewerSessionPayloadBudget(rawSession)
+          : guardViewerSessionPayloadBudget(rawSession, budgetOverride);
+      const server = createViewerMcpServer(viewer, session, {
+        readAppAsset: () =>
+          Promise.resolve(new TextEncoder().encode("<html/>")),
+      });
+      const client = new Client({ name: "test-client", version: "1.0.0" });
+      const [clientTransport, serverTransport] =
+        InMemoryTransport.createLinkedPair();
+      await Promise.all([
+        server.connect(serverTransport),
+        client.connect(clientTransport),
+      ]);
+      return { session, server, client };
+    };
+
+    // Standalone 33 KiB and 64 KiB citations are rejected before commit
+    {
+      const { session, server, client } = await connectGuarded();
+      try {
+        expect(session.status).toBe("open");
+        expect(session.revision).toBeGreaterThanOrEqual(0);
+        const unsub = session.subscribe(() => {});
+        unsub();
+
+        for (const largeExcerpt of [
+          "c".repeat(33 * 1024),
+          "z".repeat(64 * 1024),
+        ]) {
+          const rejected = await client.callTool({
+            name: "set_citations",
+            arguments: { citations: [makeCitation(largeExcerpt)] },
+          });
+          expect(rejected.isError).toBe(true);
+          const errText =
+            (rejected.content as { text?: string }[])[0]?.text ?? "";
+          expect(Buffer.byteLength(errText, "utf8")).toBeLessThan(512);
+        }
+
+        // Panel-only & clear citations succeed
+        const panelRes = await client.callTool({
+          name: "set_citations",
+          arguments: { panelOpen: true, picking: false },
+        });
+        expect(panelRes.isError).not.toBe(true);
+        const clearRes = await client.callTool({
+          name: "set_citations",
+          arguments: { citations: [] },
+        });
+        expect(clearRes.isError).not.toBe(true);
+
+        // Set valid citation near budget, then oversized viewState fails without mutating seq
+        const nearBudgetExcerpt = "x".repeat(28 * 1024);
+        const citOk = await client.callTool({
+          name: "set_citations",
+          arguments: {
+            citations: [makeCitation(nearBudgetExcerpt)],
+            panelOpen: true,
+            focus: "web/index.html#main",
+            scroll: true,
+          },
+        });
+        expect(citOk.isError).not.toBe(true);
+
+        const stateAfterCit = await client.callTool({
+          name: "session_state",
+          arguments: {},
+        });
+        expect(stateAfterCit.isError).not.toBe(true);
+        expect(
+          Buffer.byteLength(JSON.stringify(stateAfterCit), "utf8"),
+        ).toBeLessThanOrEqual(MAX_KERNEL_PAYLOAD_BYTES);
+        expect(stateAfterCit.structuredContent).toMatchObject({
+          meta: {
+            viewStateSeq: 0,
+            citations: { seq: 3 },
+          },
+        });
+      } finally {
+        await client.close();
+        await server.close();
+        await session.close();
+        expect(session.status).toBe("closed");
+        expect(() => session.setCitations({ panelOpen: false })).toThrow();
+        expect(() =>
+          session.setViewState({ currentPage: "web/index.html" }),
+        ).toThrow();
+      }
+    }
+
+    // Dual-order combined budget test: Order A (citations -> viewState) & Order B (viewState -> citations)
+    const longPage = `web/${"p".repeat(900)}.html`;
+    const mediumExcerpt = "m".repeat(1200);
+    // Compute a tight budget where each alone fits, but both together overflow
+    const baseProbe = await connectGuarded();
+    const baseStateRes = await baseProbe.client.callTool({
+      name: "session_state",
+      arguments: {},
+    });
+    const baseBytes = Buffer.byteLength(JSON.stringify(baseStateRes), "utf8");
+    await baseProbe.client.close();
+    await baseProbe.server.close();
+    await baseProbe.session.close();
+
+    const tightBudget = baseBytes + 3_200;
+
+    // Order A: citations then viewState
+    {
+      const { session, server, client } = await connectGuarded(tightBudget);
+      try {
+        const citOk = await client.callTool({
+          name: "set_citations",
+          arguments: { citations: [makeCitation(mediumExcerpt)] },
+        });
+        expect(citOk.isError).not.toBe(true);
+
+        const vsRejected = await client.callTool({
+          name: "set_view_state",
+          arguments: { state: { currentPage: longPage } },
+        });
+        expect(vsRejected.isError).toBe(true);
+
+        const readback = await client.callTool({
+          name: "session_state",
+          arguments: {},
+        });
+        expect(readback.isError).not.toBe(true);
+        expect(readback.structuredContent).toMatchObject({
+          meta: {
+            viewStateSeq: 0,
+            viewState: { currentPage: "web/index.html" },
+            citations: { seq: 1 },
+          },
+        });
+      } finally {
+        await client.close();
+        await server.close();
+        await session.close();
+      }
+    }
+
+    // Order B: viewState then citations
+    {
+      const { session, server, client } = await connectGuarded(tightBudget);
+      try {
+        const vsOk = await client.callTool({
+          name: "set_view_state",
+          arguments: { state: { currentPage: longPage } },
+        });
+        expect(vsOk.isError).not.toBe(true);
+
+        const citRejected = await client.callTool({
+          name: "set_citations",
+          arguments: { citations: [makeCitation(mediumExcerpt)] },
+        });
+        expect(citRejected.isError).toBe(true);
+
+        const readback = await client.callTool({
+          name: "session_state",
+          arguments: {},
+        });
+        expect(readback.isError).not.toBe(true);
+        expect(readback.structuredContent).toMatchObject({
+          meta: {
+            viewStateSeq: 1,
+            viewState: { currentPage: longPage },
+            citations: null,
+          },
+        });
+      } finally {
+        await client.close();
+        await server.close();
+        await session.close();
+      }
+    }
+
+    // Also cover direct viewStateBytes > maxResponseBytes rejection
+    {
+      const { session, server, client } = await connectGuarded(512);
+      try {
+        const vsRejected = await client.callTool({
+          name: "set_view_state",
+          arguments: { state: { currentPage: longPage } },
+        });
+        expect(vsRejected.isError).toBe(true);
+      } finally {
+        await client.close();
+        await server.close();
+        await session.close();
+      }
+    }
   });
 });

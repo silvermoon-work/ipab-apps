@@ -177,4 +177,95 @@ describe("Web App CAR over real ipab-kernel", { tags: ["release-e2e"] }, () => {
       }
     },
   );
+
+  it(
+    "rejects oversized 33 KiB set_citations before commit while preserving prior citations and readable session_state",
+    { timeout: 60_000 },
+    async () => {
+      const work = await mkdtemp(join(tmpdir(), "ipab-webapp-budget-e2e-"));
+      const fixture = await kernelFixture();
+      try {
+        const bundleDir = join(work, "bundle");
+        await cp(contentDir, bundleDir, { recursive: true });
+        const sampleCar = join(work, "sample-webapp.car");
+        await writeBundleCar(bundleDir, sampleCar);
+
+        const appCid = await fixture.uploadCar(car("app"));
+        const targetCid = await fixture.uploadCar(sampleCar);
+        await fixture.approveApp(appCid);
+
+        const session = await fixture.startMcpSession(appCid, [
+          "--app-cid",
+          appCid,
+          targetCid,
+        ]);
+        try {
+          await session.initialize();
+
+          const thirtyThreeKiB = "c".repeat(33 * 1024);
+          const makeCitation = (excerpt: string) => ({
+            locator: "web/index.html#main",
+            label: "index.html",
+            excerpt,
+          });
+
+          // Initial 33 KiB citation is rejected and citations stays null
+          const firstRejected = await session.callTool("set_citations", {
+            citations: [makeCitation(thirtyThreeKiB)],
+          });
+          expect(firstRejected.isError).toBe(true);
+
+          const afterFirst = await session.callTool("session_state", {});
+          expect(afterFirst.isError).not.toBe(true);
+          expect(
+            Buffer.byteLength(JSON.stringify(afterFirst), "utf8"),
+          ).toBeLessThanOrEqual(65_536);
+          expect(afterFirst.structuredContent).toMatchObject({
+            meta: { citations: null },
+          });
+
+          // Valid citation succeeds (seq 1)
+          const validCit = await session.callTool("set_citations", {
+            citations: [makeCitation("valid short excerpt")],
+          });
+          expect(validCit.isError).not.toBe(true);
+          expect(validCit.structuredContent).toMatchObject({
+            citations: { seq: 1 },
+          });
+
+          // Subsequent 33 KiB citation is rejected and prior citations & seq (1) remain unchanged
+          const secondRejected = await session.callTool("set_citations", {
+            citations: [makeCitation(thirtyThreeKiB)],
+          });
+          expect(secondRejected.isError).toBe(true);
+
+          const afterSecond = await session.callTool("session_state", {});
+          expect(afterSecond.isError).not.toBe(true);
+          expect(
+            Buffer.byteLength(JSON.stringify(afterSecond), "utf8"),
+          ).toBeLessThanOrEqual(65_536);
+          expect(afterSecond.structuredContent).toMatchObject({
+            meta: {
+              citations: {
+                seq: 1,
+                citations: [
+                  {
+                    locator: "web/index.html#main",
+                    excerpt: "valid short excerpt",
+                  },
+                ],
+              },
+            },
+          });
+
+          await session.stop();
+        } finally {
+          await session.stop().catch(() => {});
+        }
+      } finally {
+        await fixture.close();
+        await rm(work, { recursive: true, force: true });
+      }
+    },
+  );
 });
