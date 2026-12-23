@@ -6,13 +6,18 @@ import {
 } from "@ipab/kernel-client";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { Readable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import {
+  createLocalAppAssetReader,
   createSystemConsoleKernelApp,
   createSystemConsoleMcpServer,
   parseConsoleArgv,
   readUiAssetChunk,
+  resolveFallbackAppCid,
 } from "../src/server/app.js";
 import {
   classifyKernelError,
@@ -401,10 +406,8 @@ describe("SystemConsoleService and MCP server", { tags: ["unit"] }, () => {
     expect(() => parseConsoleArgv(["--app-cid", validCid, "extra"])).toThrow(
       ConsoleToolError,
     );
-    expect(() => parseConsoleArgv(["--ipab-run-id=run-1"])).toThrow(
-      ConsoleToolError,
-    );
-    expect(() => parseConsoleArgv([])).toThrow(ConsoleToolError);
+    expect(parseConsoleArgv(["--ipab-run-id=run-1"])).toBeNull();
+    expect(parseConsoleArgv([])).toBeNull();
 
     const reader = vi.fn().mockImplementation((p: string) => {
       if (p.endsWith("ui-manifest.json")) {
@@ -422,6 +425,187 @@ describe("SystemConsoleService and MCP server", { tags: ["unit"] }, () => {
       dataBase64: "YWJjZA==",
     });
     await expect(readUiAssetChunk(1, reader)).rejects.toThrow(ConsoleToolError);
+  });
+
+  it("resolves fallback appCid from env or kernel session list and reads local assets", async () => {
+    const validCid =
+      "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku";
+    const otherCid =
+      "bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy";
+
+    // 1. Valid IPAB_APP_CID env takes precedence without calling session.list
+    const listSpy = vi.fn();
+    const envClient = createFakeKernelClient({
+      session: {
+        list: listSpy,
+      } as unknown as KernelClient["session"],
+    });
+    expect(
+      await resolveFallbackAppCid({
+        client: envClient,
+        argv: [],
+        env: { IPAB_APP_CID: validCid },
+      }),
+    ).toBe(validCid);
+    expect(listSpy).not.toHaveBeenCalled();
+
+    // 2. Malformed IPAB_APP_CID falls through to --ipab-run-id match in session.list
+    const runClient = createFakeKernelClient({
+      session: {
+        list: vi.fn().mockResolvedValue({
+          processes: [
+            {
+              sessionId: "s-other",
+              appCid: otherCid,
+              argv: ["--ipab-run-id=run-other"],
+              state: { kind: "running" },
+            },
+            {
+              sessionId: "s-self",
+              appCid: validCid,
+              argv: ["--ipab-run-id=run-self", "--ipab-activity-id=act-self"],
+              state: { kind: "running" },
+            },
+          ],
+        }),
+      } as unknown as KernelClient["session"],
+    });
+    expect(
+      await resolveFallbackAppCid({
+        client: runClient,
+        argv: ["--ipab-run-id=run-self", "--ipab-activity-id=act-self"],
+        env: { IPAB_APP_CID: "not-a-valid-cid" },
+      }),
+    ).toBe(validCid);
+
+    // 3. Matches --ipab-activity-id when --ipab-run-id is absent
+    expect(
+      await resolveFallbackAppCid({
+        client: runClient,
+        argv: ["--ipab-activity-id=act-self"],
+        env: {},
+      }),
+    ).toBe(validCid);
+
+    // 4. Exact argv match when unique, and null when ambiguous
+    const bareClient = createFakeKernelClient({
+      session: {
+        list: vi.fn().mockResolvedValue({
+          processes: [
+            {
+              sessionId: "s-bare",
+              appCid: validCid,
+              argv: [],
+              state: { kind: "running" },
+            },
+          ],
+        }),
+      } as unknown as KernelClient["session"],
+    });
+    expect(
+      await resolveFallbackAppCid({
+        client: bareClient,
+        argv: [],
+        env: {},
+      }),
+    ).toBe(validCid);
+
+    const ambiguousClient = createFakeKernelClient({
+      session: {
+        list: vi.fn().mockResolvedValue({
+          processes: [
+            {
+              sessionId: "s-1",
+              appCid: validCid,
+              argv: [],
+              state: { kind: "running" },
+            },
+            {
+              sessionId: "s-2",
+              appCid: otherCid,
+              argv: [],
+              state: { kind: "running" },
+            },
+          ],
+        }),
+      } as unknown as KernelClient["session"],
+    });
+    expect(
+      await resolveFallbackAppCid({
+        client: ambiguousClient,
+        argv: [],
+        env: {},
+      }),
+    ).toBeNull();
+
+    // 5. Kernel session.list failure, malformed process CID, exited-only fallback, and signal forwarding
+    const failingClient = createFakeKernelClient({
+      session: {
+        list: vi.fn().mockRejectedValue(new Error("kernel offline")),
+      } as unknown as KernelClient["session"],
+    });
+    const fallbackCtrl = new AbortController();
+    expect(
+      await resolveFallbackAppCid({
+        client: failingClient,
+        argv: [],
+        env: {},
+        signal: fallbackCtrl.signal,
+      }),
+    ).toBeNull();
+
+    const malformedProcClient = createFakeKernelClient({
+      session: {
+        list: vi.fn().mockResolvedValue({
+          cursor: "c1",
+          processes: [
+            {
+              sessionId: "s-bad",
+              appCid: "not-a-valid-cid",
+              argv: ["--ipab-run-id=run-miss", "--ipab-activity-id=act-bad"],
+              state: { kind: "exited", exit: { kind: "code", code: 0 } },
+            },
+          ],
+        }),
+      } as unknown as KernelClient["session"],
+    });
+    expect(
+      await resolveFallbackAppCid({
+        client: malformedProcClient,
+        argv: ["--ipab-run-id=run-miss", "--ipab-activity-id=act-bad"],
+        env: {},
+      }),
+    ).toBeNull();
+
+    // 6. Local app asset reader reads files inside bundle root, forwards abort signals, and rejects traversal
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "sysconsole-assets-"));
+    try {
+      await mkdir(path.join(tmpDir, "resources", "mcp"), { recursive: true });
+      await writeFile(
+        path.join(tmpDir, "resources", "mcp", "console.html"),
+        "<html>local</html>",
+        "utf8",
+      );
+      const localReader = createLocalAppAssetReader(tmpDir);
+      const bytes = await localReader("resources/mcp/console.html");
+      expect(Buffer.from(bytes).toString("utf8")).toBe("<html>local</html>");
+      await expect(localReader("../escape.txt")).rejects.toThrow();
+
+      const localCtrl = new AbortController();
+      const readerWithSignal = createLocalAppAssetReader(
+        tmpDir,
+        localCtrl.signal,
+      );
+      const bytesWithSignal = await readerWithSignal(
+        "resources/mcp/console.html",
+        { signal: new AbortController().signal },
+      );
+      expect(Buffer.from(bytesWithSignal).toString("utf8")).toBe(
+        "<html>local</html>",
+      );
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it("exposes all console tools over MCP and enforces stop/kill safety", async () => {
