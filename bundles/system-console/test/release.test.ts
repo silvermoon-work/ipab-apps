@@ -1,3 +1,4 @@
+import { JSDOM } from "jsdom";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -243,6 +244,137 @@ describe(
             deviceId: overviewBody.info.deviceId,
           });
           expect(trustEval.isError).toBeFalsy();
+
+          // Built-CAR browser bootstrap regression: execute unchanged bootstrap HTML
+          // served by dist/app.car, hydrate all ui_asset_chunk parts over an MCP Apps
+          // parent bridge, and verify #console auto-mounts ConsoleApp and calls kernel_overview.
+          const calledTools: string[] = [];
+          const bridgeErrors: string[] = [];
+          let dom: JSDOM | null = null;
+          try {
+            let parentWinRef: (Window & typeof globalThis) | null = null;
+            const parentBridge = {
+              postMessage(message: unknown) {
+                if (typeof message !== "object" || message === null) {
+                  return;
+                }
+                const msg = message as {
+                  readonly jsonrpc?: string;
+                  readonly id?: string | number;
+                  readonly method?: string;
+                  readonly params?: Record<string, unknown>;
+                };
+                if (msg.jsonrpc !== "2.0" || msg.id === undefined) {
+                  return;
+                }
+                const reply = (payload: Record<string, unknown>) => {
+                  const target = parentWinRef;
+                  if (!target) return;
+                  queueMicrotask(() => {
+                    target.dispatchEvent(
+                      new target.MessageEvent("message", {
+                        data: { jsonrpc: "2.0", id: msg.id, ...payload },
+                        origin: "http://localhost",
+                        source: parentBridge as unknown as Window,
+                      }),
+                    );
+                  });
+                };
+
+                if (msg.method === "ui/initialize") {
+                  reply({
+                    result: {
+                      protocolVersion: "2026-01-26",
+                      hostInfo: { name: "release-e2e-host", version: "1.0.0" },
+                      hostCapabilities: {},
+                    },
+                  });
+                  return;
+                }
+
+                if (msg.method === "tools/call") {
+                  const rawName = msg.params?.["name"];
+                  const toolName = typeof rawName === "string" ? rawName : "";
+                  const toolArgs =
+                    (msg.params?.["arguments"] as
+                      Record<string, unknown> | undefined) ?? {};
+                  calledTools.push(toolName);
+                  void session
+                    .callTool(toolName, toolArgs)
+                    .then((res) => {
+                      reply({ result: res });
+                    })
+                    .catch((err: unknown) => {
+                      const text =
+                        err instanceof Error ? err.message : String(err);
+                      bridgeErrors.push(`${toolName}: ${text}`);
+                      reply({ error: { code: -32000, message: text } });
+                    });
+                  return;
+                }
+
+                reply({
+                  error: {
+                    code: -32601,
+                    message: `Unsupported method: ${String(msg.method)}`,
+                  },
+                });
+              },
+            };
+
+            dom = new JSDOM(bootstrapHtml, {
+              url: "http://localhost/",
+              runScripts: "dangerously",
+              pretendToBeVisual: true,
+              beforeParse(win) {
+                parentWinRef = win;
+                Object.defineProperty(win, "parent", {
+                  value: parentBridge,
+                  configurable: true,
+                });
+                const winRecord = win as unknown as Record<string, unknown>;
+                if (typeof winRecord["TextDecoder"] === "undefined") {
+                  winRecord["TextDecoder"] = globalThis.TextDecoder;
+                }
+                if (typeof winRecord["TextEncoder"] === "undefined") {
+                  winRecord["TextEncoder"] = globalThis.TextEncoder;
+                }
+              },
+            });
+
+            const mountDeadline = Date.now() + 15_000;
+            while (Date.now() < mountDeadline) {
+              const consoleRoot = dom.window.document.querySelector(
+                '[data-testid="system-console"]',
+              );
+              const text = dom.window.document.body.textContent;
+              if (
+                consoleRoot &&
+                calledTools.includes("kernel_overview") &&
+                text.includes(overviewBody.info.deviceId)
+              ) {
+                break;
+              }
+              await new Promise((r) => setTimeout(r, 50));
+            }
+
+            expect(bridgeErrors).toEqual([]);
+            expect(
+              dom.window.document.getElementById("console"),
+            ).not.toBeNull();
+            expect(
+              dom.window.document.querySelector(
+                '[data-testid="system-console"]',
+              ),
+            ).not.toBeNull();
+            expect(calledTools).toContain("ui_asset_chunk");
+            expect(calledTools).toContain("kernel_overview");
+            expect(dom.window.document.body.textContent).toContain(
+              overviewBody.info.deviceId,
+            );
+          } finally {
+            dom?.window.close();
+          }
         } finally {
           await session.stop();
         }

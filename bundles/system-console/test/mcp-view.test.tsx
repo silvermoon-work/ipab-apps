@@ -111,4 +111,22 @@ describe("mcp-view bridge", { tags: ["unit"] }, () => {
     ).not.toBeNull();
     container.remove();
   });
+
+  it("auto-mounts ConsoleApp into #console when imported", async () => {
+    const container = document.createElement("div");
+    container.id = "console";
+    document.body.appendChild(container);
+    try {
+      vi.resetModules();
+      await act(async () => {
+        await import("../src/web/mcp-view.js");
+        await Promise.resolve();
+      });
+      expect(
+        container.querySelector('[data-testid="system-console"]'),
+      ).not.toBeNull();
+    } finally {
+      container.remove();
+    }
+  });
 });

@@ -105,7 +105,7 @@ export async function mountConsoleView(container: HTMLElement): Promise<void> {
 }
 
 const rootElement =
-  typeof document !== "undefined" ? document.getElementById("root") : null;
+  typeof document !== "undefined" ? document.getElementById("console") : null;
 if (rootElement) {
   void mountConsoleView(rootElement);
 }
