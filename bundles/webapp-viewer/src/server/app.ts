@@ -254,10 +254,20 @@ export function createWebAppViewer(
 
 export const webAppViewer = createWebAppViewer();
 
+const IPAB_HOST_MARKER_PATTERN = /^--ipab-[a-z0-9][a-z0-9-]*(?:=.*)?$/;
+
+export function stripIpabHostMarkers(argv: readonly string[]): string[] {
+  return argv.filter((arg) => !IPAB_HOST_MARKER_PATTERN.test(arg));
+}
+
+export function parseWebAppViewerArgv(argv: readonly string[]) {
+  return parseViewerInput(stripIpabHostMarkers(argv));
+}
+
 export function createWebAppKernelApp() {
   return createMcpKernelApp({
     createServer: async (ctx) => {
-      const { bundleCid } = parseViewerInput(ctx.argv);
+      const { bundleCid } = parseWebAppViewerArgv(ctx.argv);
       const loader = createKernelBundleLoader(ctx.kernel.client);
       const contentStore = new WebAppContentStore();
       const viewer = createWebAppViewer(ctx.readAppAsset, contentStore);
