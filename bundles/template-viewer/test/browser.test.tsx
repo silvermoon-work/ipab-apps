@@ -12,6 +12,7 @@ import type {
 } from "@ipab/viewer-sdk/view";
 import {
   canonicalTemplateSchemaCid,
+  isValidTemplateLocator,
   type TemplateBundleViewData,
 } from "../src/shared/model.js";
 import { viewer } from "../src/shared/viewer.js";
@@ -127,11 +128,8 @@ function fakeViewerRuntime(
     model: initialModel,
     meta: {
       revision: 0,
-      confirmedCid: initialModel.cid ?? "bafytemplate",
-      dirty: false,
+      bundleCid: initialModel.cid ?? "bafytemplate",
       readOnly: true,
-      target: null,
-      pendingDraft: null,
       status: "open",
       bundle: {
         cid: initialModel.cid ?? "bafytemplate",
@@ -293,14 +291,12 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
     expect(shadow.querySelector(".box-pulse")).not.toBeNull();
     expect(harness.runtime.current.meta).toMatchObject({
       revision: 0,
-      dirty: false,
     });
 
     const next = { ...fixture, cid: "bafynext", title: "Next template" };
     act(() => {
       harness.emitState(next, {
         revision: 1,
-        confirmedCid: "bafynext",
         bundle: { ...harness.runtime.current.meta.bundle, cid: "bafynext" },
         citations: null,
       });
@@ -308,7 +304,7 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
     expect(container.querySelector(".tv-title")?.textContent).toBe(next.title);
     expect(
       container.querySelector('[aria-label="Session state"]')?.textContent,
-    ).toBe("Revision1DirtyNoConfirmed CIDbafynext");
+    ).toBe("Revision1ModeRead-onlyBundle CIDbafynext");
     expect(shadow.querySelectorAll(".item")).toHaveLength(0);
     expect(harness.scheduleModelContext.mock.lastCall?.[0]).toBeNull();
     act(() => {
@@ -385,7 +381,7 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
         },
       ],
     });
-    expect(harness.runtime.current.meta.dirty).toBe(false);
+    expect(harness.runtime.current.meta.status).toBe("open");
     // In 0.2.0, switching to Source preserves valid unmounted rendered:* citations for later Locate.
     act(() => {
       findButton("Source").click();
@@ -706,6 +702,52 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
     expect(container.querySelector(".tv-preview-path")?.textContent).toBe(
       "src/app/index.ts",
     );
+
+    // Collapse directory, then verify focus on a nested file expands it, and rendered/source/missing locators work
+    const dirBtn = container.querySelector(".tv-dir-item") as HTMLButtonElement;
+    expect(dirBtn).not.toBeNull();
+    await act(async () => {
+      dirBtn.click();
+      await Promise.resolve();
+    });
+    expect(dirBtn.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => {
+      harness.emitState(nestedFixture, {
+        citations: {
+          seq: 2,
+          citations: [{ locator: "file:src/app/index.ts", ref: 1 }],
+          focus: "file:src/app/index.ts",
+          scroll: false,
+        },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(dirBtn.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => {
+      harness.emitState(nestedFixture, {
+        citations: {
+          seq: 3,
+          citations: [{ locator: "rendered:src/app/index.ts", ref: 1 }],
+          focus: "rendered:src/app/index.ts",
+          scroll: false,
+        },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      harness.emitState(nestedFixture, {
+        citations: {
+          seq: 4,
+          citations: [{ locator: "preview:does-not-exist.ts", ref: 1 }],
+          focus: "preview:does-not-exist.ts",
+          scroll: false,
+        },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
   });
 
   it("hydrates SSR output cleanly and live-renders parameter changes", async () => {
@@ -951,6 +993,22 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
       "omitted from inline preview",
     );
 
+    // Download on broken file and copy with blocked clipboard
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: vi.fn().mockRejectedValue(new Error("blocked")) },
+      configurable: true,
+    });
+    await act(async () => {
+      brokenBtn.click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      findButton("Download").click();
+      findButton("Copy").click();
+      await Promise.resolve();
+    });
+    expect(document.body.textContent).toContain("Clipboard blocked");
+
     // Switch back to PowerShell
     await act(async () => {
       findButton("POSIX").click();
@@ -1023,6 +1081,63 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
     expect(document.querySelector(".tv-empty")?.textContent).toContain(
       "No project files found.",
     );
+  });
+
+  it("forwards mountMcpTemplateView options and renders startup errors", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const bootSpy = vi.fn().mockResolvedValue({ dispose: vi.fn() });
+    await mountMcpTemplateView(container, {
+      boot: bootSpy,
+      targetOrigin: "https://example.test",
+      requestTimeoutMs: 5000,
+      debounceMs: 50,
+      fallbackPollIntervalMs: 1000,
+    });
+    expect(bootSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        targetOrigin: "https://example.test",
+        requestTimeoutMs: 5000,
+        debounceMs: 50,
+        fallbackPollIntervalMs: 1000,
+      }),
+    );
+
+    await expect(
+      mountMcpTemplateView(container, {
+        boot: vi.fn().mockRejectedValue(new Error("Host rejected")),
+      }),
+    ).rejects.toThrow("Host rejected");
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Host rejected",
+    );
+
+    await expect(
+      mountMcpTemplateView(container, {
+        boot: vi.fn().mockRejectedValue("non-error"),
+      }),
+    ).rejects.toBe("non-error");
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Template viewer startup failed.",
+    );
+  });
+
+  it("validates template locators across all supported and invalid forms", () => {
+    expect(isValidTemplateLocator(fixture, "template:overview")).toBe(true);
+    expect(isValidTemplateLocator(fixture, "template:metadata")).toBe(true);
+    expect(isValidTemplateLocator(fixture, "parameter:name")).toBe(true);
+    expect(isValidTemplateLocator(fixture, "parameter:missing")).toBe(false);
+    expect(isValidTemplateLocator(fixture, "directory:src")).toBe(false);
+    expect(isValidTemplateLocator(fixture, "file:package.json")).toBe(true);
+    expect(isValidTemplateLocator(fixture, "preview:package.json")).toBe(true);
+    expect(isValidTemplateLocator(fixture, "source:package.json")).toBe(true);
+    expect(isValidTemplateLocator(fixture, "rendered:package.json")).toBe(true);
+    expect(isValidTemplateLocator(fixture, "nocolon")).toBe(false);
+    expect(isValidTemplateLocator(fixture, ":empty")).toBe(false);
+    expect(isValidTemplateLocator(fixture, "file:")).toBe(false);
+    expect(isValidTemplateLocator(fixture, "unknown:foo")).toBe(false);
+    expect(isValidTemplateLocator(fixture, "template:other")).toBe(false);
+    expect(isValidTemplateLocator(fixture, "file:../escape")).toBe(false);
   });
 
   it("renders nested folders as a collapsible tree and places preview before parameters sidebar", async () => {

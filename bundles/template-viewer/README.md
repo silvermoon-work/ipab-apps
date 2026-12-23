@@ -60,25 +60,14 @@ From the repository root (using the installed workspace dependencies):
 pnpm --filter @ipab/template-viewer build
 pnpm --filter @ipab/template-viewer typecheck
 pnpm --filter @ipab/template-viewer test-ci
+pnpm --filter @ipab/template-viewer test-coverage
 pnpm exec eslint bundles/template-viewer --max-warnings=0
 pnpm exec prettier --check bundles/template-viewer
 ```
 
-## Usage
+## Runtime
 
-From the repository root:
-
-```powershell
-pnpm build
-node apps\cli\dist\main.js bundle build templates\node
-node apps\cli\dist\main.js bundle import bundles\template-viewer\dist\app.car
-```
-
-Register the App for the canonical template type in a Swarm and open any
-Template Bundle (by CID or local folder):
-
-```powershell
-node apps\cli\dist\main.js register set bafyreieosvcalrhqa3brr3zmxuoryztfmqez2y5ugb37kgrsamvq6n6v5u <viewer-app-cid> --swarm <url-or-alias>
-node apps\cli\dist\main.js open <template-cid> --swarm <url-or-alias>
-node apps\cli\dist\main.js open .\templates\node --swarm <url-or-alias>
-```
+Built on `@ipab/app-sdk` (`runApp`) and `@ipab/viewer-sdk` for `ipab-kernel`
+(ABI 1.0.0). `ipab.yaml` declares `kernel_scopes: [read]` and the
+`/v1/content/*` endpoint allowlist; the viewer reads immutable Content Bundles
+through the Kernel client and never opens listening ports or mutates disk state.

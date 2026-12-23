@@ -1,4 +1,4 @@
-import { parseData } from "@ipab/bundle/data";
+import { parseData } from "@ipab/bundle";
 import { readViewerFile, type ViewerBundleReader } from "@ipab/viewer-sdk";
 import {
   assertUniqueOutputPaths,

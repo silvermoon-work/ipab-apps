@@ -9,16 +9,13 @@ allowBuilds:
   esbuild: true
 
 catalog:
-  "@ipab/app-protocol": 0.1.1
-  "@ipab/app-sdk": 0.1.0
-  "@ipab/bundle": 0.1.1
-  "@ipab/bundle-builder": 0.1.1
-  "@ipab/bundle-preview-ui": 0.1.0
-  "@ipab/cli": 0.1.1
-  "@ipab/ipfs-store": 0.1.1
-  "@ipab/mcp-apps-sdk": 0.1.0
-  "@ipab/viewer-sdk": 0.2.1
-  "@ipab/web-app-sdk": 0.1.0
+  "@ipab/app-sdk": 0.2.0-rc.0
+  "@ipab/bundle": 0.2.0
+  "@ipab/bundle-builder": 0.2.0
+  "@ipab/kernel": 0.3.0
+  "@ipab/kernel-client": 0.3.0
+  "@ipab/mcp-apps-sdk": 0.2.0-rc.0
+  "@ipab/viewer-sdk": 0.3.0-rc.0
   "@modelcontextprotocol/sdk": 1.32.2
   "lucide-react": 1.88.0
   "radix-ui": 1.8.2
@@ -47,15 +44,18 @@ catalog:
 minimumReleaseAgeExclude:
   - "@eslint/config-array@0.23.6"
   - eslint@10.15.0
-  - "@ipab/app-protocol@0.1.1"
-  - "@ipab/app-sdk@0.1.0"
-  - "@ipab/bundle@0.1.1"
-  - "@ipab/bundle-builder@0.1.1"
-  - "@ipab/bundle-preview-ui@0.1.0"
-  - "@ipab/cli@0.1.1"
-  - "@ipab/hub-protocol@0.1.1"
-  - "@ipab/ipfs-store@0.1.1"
-  - "@ipab/mcp-apps-sdk@0.1.0"
-  - "@ipab/open-sdk@0.1.0"
-  - "@ipab/viewer-sdk@0.2.1"
-  - "@ipab/web-app-sdk@0.1.0"
+  - "@ipab/app-protocol@0.3.0-rc.0"
+  - "@ipab/app-sdk@0.2.0-rc.0"
+  - "@ipab/bundle@0.2.0"
+  - "@ipab/bundle-builder@0.2.0"
+  - "@ipab/ipfs-store@0.2.0"
+  - "@ipab/kernel@0.3.0"
+  - "@ipab/kernel-client@0.3.0"
+  - "@ipab/kernel-darwin-arm64@0.3.0"
+  - "@ipab/kernel-darwin-x64@0.3.0"
+  - "@ipab/kernel-linux-arm64-gnu@0.3.0"
+  - "@ipab/kernel-linux-x64-gnu@0.3.0"
+  - "@ipab/kernel-win32-arm64-msvc@0.3.0"
+  - "@ipab/kernel-win32-x64-msvc@0.3.0"
+  - "@ipab/mcp-apps-sdk@0.2.0-rc.0"
+  - "@ipab/viewer-sdk@0.3.0-rc.0"

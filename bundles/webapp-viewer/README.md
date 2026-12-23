@@ -50,29 +50,12 @@ for relative paths before bundling. There is no SPA history fallback.
 The [demo](content/) includes a counter, nested module import, stylesheet, SVG
 image, fetched JSON and a second page. Reload resets its in-memory state.
 
-## Build and open
+## Build
 
 From the repository root, using the configured Node and pnpm:
 
 ```powershell
 pnpm --filter @ipab/webapp-viewer build
-pnpm exec ipab bundle import .\bundles\webapp-viewer\dist\app.car
-pnpm exec ipab bundle import .\bundles\webapp-viewer\dist\demo.car
-```
-
-Use the CIDs returned by those imports:
-
-```powershell
-pnpm exec ipab exec APP_CID DEMO_CID
-```
-
-To make `open` route this exact content type to the container, explicitly
-register it in the chosen Swarm:
-
-```powershell
-pnpm exec ipab bundle inspect .\bundles\webapp-viewer\dist\demo.car --json
-pnpm exec ipab binding set TYPE_CID APP_CID --swarm URL_OR_ALIAS
-pnpm exec ipab open DEMO_CID --swarm URL_OR_ALIAS
 ```
 
 Build produces `dist/app.car`, `dist/app.source.car`, and `dist/demo.car`. It
@@ -82,8 +65,9 @@ publication is involved.
 
 ## Runtime and isolation
 
-- Built purely on `@ipab/viewer-sdk` and `@ipab/viewer-sdk/view` over the
-  zero-port `ipab.mcp` channel. Requires no core CLI/Daemon changes and opens no
+- Built purely on `@ipab/app-sdk` (`runApp`), `@ipab/viewer-sdk`, and
+  `@ipab/viewer-sdk/view` for `ipab-kernel` (ABI 1.0.0). `ipab.yaml` declares
+  `kernel_scopes: [read]` and the `/v1/content/*` endpoint allowlist. Opens no
   listening ports.
 - Relative CSS, images, fonts, media, classic scripts, and static ES modules are
   resolved from the immutable Bundle and rendered into an isolated
@@ -110,18 +94,9 @@ publication is involved.
 - Supported assets: HTML/HTM, JS/MJS, CSS, JSON, TXT, SVG, PNG, JPEG, GIF, WebP,
   AVIF, ICO, WOFF/WOFF2, TTF/OTF, MP3/WAV/OGG and MP4/WebM. Control files and
   unknown suffixes are excluded.
-- **Progressive `ipab.static` streaming (`assets` mode)**: when running on an
-  IPAB host that supports the `ipab.static` channel, non-code assets (images,
-  audio, video, fonts, JSON, text) are registered once with the Daemon and
-  streamed directly via loopback `/ui/s/<token>/a/<mountId>/...` with HTTP
-  `Range` (`206 Partial Content`) support—no Base64 inflation and no 256 KiB /
-  640 KiB cap on media files. HTML, CSS, and JS remain inlined. On older hosts
-  without `ipab.static` (such as `@ipab/cli@0.1.0-rc.25`), the container
-  automatically falls back to inline `data:` URIs.
-- Limits (inline code & fallback mode): descriptor 64 KiB, each inlined file 256
-  KiB, total inlined files 640 KiB, at most 256 static files (within the 1 MiB
-  `ipab.mcp` frame budget). Oversized inlined content is rejected rather than
-  truncated.
+- Limits: descriptor 64 KiB, each inlined file 256 KiB, total inlined files 640
+  KiB, at most 256 static files. Oversized inlined content is rejected rather
+  than truncated.
 - Read-only queries are `show_web_app` and `read_descriptor`. The SDK provides
   `load_bundle`, `set_citations`, `get_view_state`, `set_view_state` (syncing
   the active `currentPage` HTML path without dirtying the Bundle),

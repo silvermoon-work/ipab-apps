@@ -1,4 +1,4 @@
-import { encodeSchema } from "@ipab/bundle/data";
+import { encodeSchema } from "@ipab/bundle";
 import type { ViewerBundleReader } from "@ipab/viewer-sdk";
 import webAppType from "../content/.bundle-type.json" with { type: "json" };
 

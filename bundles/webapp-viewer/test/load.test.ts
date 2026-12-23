@@ -1,13 +1,8 @@
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { loadWebApp } from "../src/server/load.js";
-import {
-  closeStaticAssetsMounts,
-  type StaticChannelHostLike,
-  type StaticChannelLike,
-} from "../src/server/static-content.js";
 import {
   MAX_FILE_BYTES,
   MAX_FILES,
@@ -54,67 +49,6 @@ describe("Web App Bundle loading", { tags: ["unit"] }, () => {
     expect(result.assets.find((a) => a.path === "web/raw.txt")?.encoding).toBe(
       "base64",
     );
-  });
-
-  it("streams non-code media via ipab.static URLs without reading bytes when host supports it", async () => {
-    const baseUrl = `http://127.0.0.1:45678/ui/s/${"b".repeat(48)}/a/${"a".repeat(32)}/`;
-    const staticHost: StaticChannelHostLike = {
-      capabilities: new Set(["channels"]),
-      openChannel: vi.fn((): Promise<StaticChannelLike> => {
-        let listener:
-          ((msg: Readonly<Record<string, unknown>>) => void) | undefined;
-        const channel: StaticChannelLike = {
-          closed: false,
-          onMessage(fn) {
-            listener = fn;
-            return () => {};
-          },
-          onClose: () => () => {},
-          close: () => Promise.resolve(),
-          send(msg) {
-            queueMicrotask(() => {
-              listener?.({
-                jsonrpc: "2.0",
-                id: msg.id,
-                result: { mountId: "a".repeat(32), mode: "assets", baseUrl },
-              });
-            });
-            return Promise.resolve();
-          },
-        };
-        return Promise.resolve(channel);
-      }),
-    };
-
-    const base = await makeBundle({
-      "web/index.html":
-        '<!doctype html><video src="./media/demo.mp4"></video><img src="./media/hero.png">',
-      "web/media/demo.mp4": new Uint8Array([0, 1, 2]),
-      "web/media/hero.png": new Uint8Array([0, 255]),
-    });
-    const readFileSpy = vi.fn((path: string) => base.readFile(path));
-
-    try {
-      const result = await loadWebApp(
-        { ...base, readFile: readFileSpy },
-        { staticHost },
-      );
-      expect(readFileSpy.mock.calls.map(([p]) => p)).toEqual([
-        "app.yaml",
-        "web/index.html",
-      ]);
-
-      const video = result.assets.find((a) => a.path === "web/media/demo.mp4");
-      expect(video).toEqual({
-        path: "web/media/demo.mp4",
-        mimeType: "video/mp4",
-        encoding: "url",
-        content: `${baseUrl}web/media/demo.mp4`,
-        sizeBytes: 0,
-      });
-    } finally {
-      await closeStaticAssetsMounts();
-    }
   });
 
   it.each([

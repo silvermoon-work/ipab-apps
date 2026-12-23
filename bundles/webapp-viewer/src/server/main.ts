@@ -1,12 +1,7 @@
-import { runViewer } from "@ipab/viewer-sdk";
-import { webAppViewer } from "./app.js";
-import { closeStaticAssetsMounts } from "./static-content.js";
+import { runKernelApp } from "@ipab/app-sdk";
+import { createWebAppKernelApp } from "./app.js";
 
-void runViewer({
-  viewer: webAppViewer,
-})
-  .catch((error: unknown) => {
-    console.error(error);
-    process.exitCode = 1;
-  })
-  .finally(() => closeStaticAssetsMounts());
+void runKernelApp(createWebAppKernelApp()).catch((error: unknown) => {
+  console.error(error);
+  process.exitCode = 1;
+});

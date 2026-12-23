@@ -3,13 +3,12 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Unified IPAB System Console App Bundle for runtime, session, connection, storage, and conflict observability.",
+  "description": "IPAB System Console App Bundle for ipab-kernel ABI 1.0.0 observability and session control.",
   "engines": {
     "node": ">=22.20.0"
   },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "ipab-prebuild": "node scripts/ipab-prebuild.mjs",
     "typecheck": "node scripts/typecheck.mjs",
     "test": "node scripts/test.mjs",
     "test-ci": "node scripts/test-ci.mjs",
@@ -17,18 +16,13 @@
   },
   "dependencies": {
     "@ipab/app-sdk": "catalog:",
-    "@ipab/bundle": "catalog:",
-    "@ipab/bundle-preview-ui": "catalog:",
+    "@ipab/kernel-client": "catalog:",
     "@ipab/mcp-apps-sdk": "catalog:",
-    "lucide-react": "catalog:",
-    "multiformats": "catalog:",
-    "radix-ui": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@ipab/cli": "catalog:",
     "@ipab/bundle-builder": "catalog:",
     "@types/node": "catalog:",
     "@types/react": "catalog:",
@@ -37,7 +31,6 @@
     "esbuild": "catalog:",
     "jsdom": "catalog:",
     "typescript": "catalog:",
-    "vite": "catalog:",
     "vitest": "catalog:"
   }
 }

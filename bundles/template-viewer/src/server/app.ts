@@ -1,8 +1,15 @@
-import type { BundleType } from "@ipab/bundle/data";
+import type { KernelApp } from "@ipab/app-sdk";
+import type { BundleType } from "@ipab/bundle";
+import { createMcpKernelApp } from "@ipab/mcp-apps-sdk";
 import {
+  createKernelBundleLoader,
+  createViewerMcpServer,
+  createViewerSession,
   defineViewer,
+  parseViewerInput,
   type SchemaParser,
   type ViewerCodec,
+  type ViewerDefinition,
   type ViewerQuery,
 } from "@ipab/viewer-sdk";
 import { z } from "zod";
@@ -19,8 +26,56 @@ export { supportedTypes } from "@ipab/viewer-sdk";
 
 export const VIEWER_RESOURCE_URI = "ui://ipab-template-viewer/viewer" as const;
 export const MCP_VIEWER_ASSET_PATH = "resources/mcp/viewer.html" as const;
+export const VIEW_ASSET_DIR = "resources/mcp" as const;
 
 export const templateBundleType: BundleType = templateSchema;
+
+export type UiAssetReader = (path: string) => Promise<Uint8Array | string>;
+
+interface UiChunkManifest {
+  readonly chunked: boolean;
+  readonly count: number;
+  readonly totalBytes: number;
+}
+
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+
+async function readAssetText(
+  readAsset: UiAssetReader,
+  path: string,
+): Promise<string> {
+  const value = await readAsset(path);
+  return typeof value === "string" ? value : utf8Decoder.decode(value);
+}
+
+export async function readUiAssetChunk(
+  part: number,
+  readAsset: UiAssetReader,
+): Promise<{
+  readonly part: number;
+  readonly count: number;
+  readonly totalBytes: number;
+  readonly dataBase64: string;
+}> {
+  const manifest = JSON.parse(
+    await readAssetText(readAsset, `${VIEW_ASSET_DIR}/ui-manifest.json`),
+  ) as UiChunkManifest;
+  if (!manifest.chunked || part < 0 || part >= manifest.count) {
+    throw new RangeError(
+      `UI asset chunk ${String(part)} out of range (count=${String(manifest.count)})`,
+    );
+  }
+  const dataBase64 = await readAssetText(
+    readAsset,
+    `${VIEW_ASSET_DIR}/ui-chunk-${String(part)}.b64`,
+  );
+  return {
+    part,
+    count: manifest.count,
+    totalBytes: manifest.totalBytes,
+    dataBase64,
+  };
+}
 
 export const templateViewDataModel: SchemaParser<TemplateBundleViewData> = {
   parse(value) {
@@ -32,6 +87,11 @@ export const templateViewDataModel: SchemaParser<TemplateBundleViewData> = {
 };
 
 const emptyInputSchema = z.object({}).strict();
+const uiAssetChunkInputSchema = z
+  .object({
+    part: z.number().int().min(0),
+  })
+  .strict();
 
 export const templateViewStateSchema = z
   .object({
@@ -110,29 +170,89 @@ export const readTemplateQuery: ViewerQuery<
   execute: (model) => ({ content: [], structuredContent: { model } }),
 };
 
-export const templateViewer = defineViewer<TemplateBundleViewData>({
-  name: "ipab-template-viewer",
-  version: "0.0.0",
-  model: templateViewDataModel,
-  codecs: [templateCodec],
-  queries: {
-    show_template: showTemplateQuery,
-    read_template: readTemplateQuery,
-  },
-  views: [
-    {
-      resourceUri: VIEWER_RESOURCE_URI,
-      name: "viewer",
-      description:
-        "Read-only interactive IPAB Project Template viewer with live Liquid preview.",
-      entry: MCP_VIEWER_ASSET_PATH,
-    },
-  ],
-  viewState: {
-    schema: templateViewStateSchema,
-    initial: (model: Readonly<TemplateBundleViewData>) =>
-      initialTemplateViewState(model),
+export function createUiAssetChunkQuery(
+  readAsset: UiAssetReader,
+): ViewerQuery<TemplateBundleViewData, { readonly part: number }> {
+  return {
     description:
-      "Interactive template preview state (parameter inputs, selected output file, Liquid view mode, CLI shell syntax, and output directory).",
-  },
-});
+      "Read one base64-encoded chunk of the Template Viewer MCP App HTML bundle.",
+    input: uiAssetChunkInputSchema,
+    async execute(_model, input) {
+      const chunk = await readUiAssetChunk(input.part, readAsset);
+      return {
+        content: [],
+        structuredContent: { ...chunk },
+      };
+    },
+  };
+}
+
+export function createTemplateViewer(
+  readAsset?: UiAssetReader,
+): ViewerDefinition<TemplateBundleViewData> {
+  return defineViewer<TemplateBundleViewData>({
+    name: "ipab-template-viewer",
+    version: "0.0.0",
+    model: templateViewDataModel,
+    codecs: [templateCodec],
+    queries: {
+      show_template: showTemplateQuery,
+      read_template: readTemplateQuery,
+      ...(readAsset
+        ? { ui_asset_chunk: createUiAssetChunkQuery(readAsset) }
+        : {}),
+    },
+    views: [
+      {
+        resourceUri: VIEWER_RESOURCE_URI,
+        name: "viewer",
+        description:
+          "Read-only interactive IPAB Project Template viewer with live Liquid preview.",
+        entry: MCP_VIEWER_ASSET_PATH,
+      },
+    ],
+    viewState: {
+      schema: templateViewStateSchema,
+      initial: (model: Readonly<TemplateBundleViewData>) =>
+        initialTemplateViewState(model),
+      description:
+        "Interactive template preview state (parameter inputs, selected output file, Liquid view mode, CLI shell syntax, and output directory).",
+    },
+  });
+}
+
+export const templateViewer = createTemplateViewer();
+
+export function createTemplateViewerKernelApp(): KernelApp {
+  return createMcpKernelApp({
+    createServer: async (ctx) => {
+      const { bundleCid } = parseViewerInput(ctx.argv);
+      const loader = createKernelBundleLoader(ctx.kernel.client);
+      const viewer = createTemplateViewer(ctx.readAppAsset);
+      const session = await createViewerSession({
+        viewer,
+        bundleCid,
+        loader,
+        signal: ctx.kernel.signal,
+      });
+      const onAbort = () => {
+        void session.close().catch((error: unknown) => {
+          console.error(error);
+        });
+      };
+      ctx.kernel.signal.addEventListener("abort", onAbort, { once: true });
+      const server = createViewerMcpServer(viewer, session, {
+        ...(ctx.readAppAsset !== undefined
+          ? { readAppAsset: ctx.readAppAsset }
+          : {}),
+      });
+      const origClose = server.close.bind(server);
+      server.close = async () => {
+        ctx.kernel.signal.removeEventListener("abort", onAbort);
+        await session.close();
+        await origClose();
+      };
+      return server;
+    },
+  });
+}

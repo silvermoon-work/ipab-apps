@@ -1,23 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { encodeSchema } from "@ipab/bundle/data";
+import { runKernelApp } from "@ipab/app-sdk";
+import { encodeSchema } from "@ipab/bundle";
 import {
   createViewerSession,
+  type ViewerBundleLoader,
   type ViewerBundleReader,
-  type ViewerStorage,
   createViewerMcpServer,
-  IPAB_MCP_CHANNEL_NAME,
   MCP_APPS_MIME_TYPE,
-  runViewer,
-  type ViewerHostContext,
-  type ShutdownRequest,
 } from "@ipab/viewer-sdk";
-import type * as ViewerSdk from "@ipab/viewer-sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import {
+  createTemplateViewer,
+  createTemplateViewerKernelApp,
   MCP_VIEWER_ASSET_PATH,
+  readUiAssetChunk,
   supportedTypes,
   templateBundleType,
   templateCodec,
@@ -26,11 +23,11 @@ import {
   VIEWER_RESOURCE_URI,
 } from "../src/server/app.js";
 
-vi.mock("@ipab/viewer-sdk", async (importOriginal) => {
+vi.mock("@ipab/app-sdk", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
-    runViewer: vi.fn(),
+    runKernelApp: vi.fn(),
   };
 });
 
@@ -56,7 +53,7 @@ const exitCode = process.exitCode;
 afterEach(() => {
   process.exitCode = exitCode;
   vi.restoreAllMocks();
-  vi.mocked(runViewer).mockReset();
+  vi.mocked(runKernelApp).mockReset();
 });
 
 function streamOf(text: string): ReadableStream<Uint8Array> {
@@ -71,7 +68,7 @@ function streamOf(text: string): ReadableStream<Uint8Array> {
 
 const NEXT_CID = "bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku";
 
-async function createMemoryStorage(): Promise<ViewerStorage> {
+async function createMemoryLoader(): Promise<ViewerBundleLoader> {
   const typeCid = (await encodeSchema(templateBundleType)).cid.toString();
   const files: Record<string, string> = {
     "template.yaml": BASE_TEMPLATE_YAML,
@@ -98,7 +95,7 @@ async function createMemoryStorage(): Promise<ViewerStorage> {
     },
   };
   return {
-    open(cid) {
+    open(cid: string) {
       if (cid !== SAMPLE_CID && cid !== NEXT_CID) {
         return Promise.reject(new Error(`Unexpected CID: ${cid}`));
       }
@@ -111,34 +108,27 @@ async function createMemoryStorage(): Promise<ViewerStorage> {
         },
       });
     },
-    save() {
-      return Promise.reject(new Error("Read-only viewer must not save"));
-    },
-    submit() {
-      return Promise.resolve();
-    },
   };
 }
 
 describe("Template Viewer MCP App startup", { tags: ["mock"] }, () => {
-  it("starts runViewer with templateViewer", async () => {
+  it("starts runKernelApp with template viewer kernel app", async () => {
     vi.resetModules();
-    vi.mocked(runViewer).mockResolvedValue({
-      status: "closed",
-      bundleCid: SAMPLE_CID,
-      revision: 0,
-    });
-    const fresh = await import("../src/server/app.js");
+    vi.mocked(runKernelApp).mockResolvedValue(undefined);
     await import("../src/server/main.js");
-    expect(runViewer).toHaveBeenCalledWith({
-      viewer: fresh.templateViewer,
-    });
+    expect(runKernelApp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        request: expect.any(Function) as unknown,
+        notify: expect.any(Function) as unknown,
+        stop: expect.any(Function) as unknown,
+      }),
+    );
   });
 
   it("reports startup errors and exits with code 1", async () => {
     vi.resetModules();
     const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.mocked(runViewer).mockRejectedValue(new Error("Missing bundle CID"));
+    vi.mocked(runKernelApp).mockRejectedValue(new Error("Missing bundle CID"));
     await import("../src/server/main.js");
     await vi.waitFor(() => {
       expect(process.exitCode).toBe(1);
@@ -160,14 +150,12 @@ describe(
       );
       const declaredTypes = await supportedTypes(templateViewer);
       expect(declaredTypes).toHaveLength(1);
-      const storage = await createMemoryStorage();
+      const loader = await createMemoryLoader();
       const session = await createViewerSession({
         viewer: templateViewer,
         bundleCid: SAMPLE_CID,
-        storage,
-        readOnly: true,
+        loader,
       });
-      expect(session.readOnly).toBe(true);
 
       const readAppAsset = vi.fn((path: string) => {
         expect(path).toBe(MCP_VIEWER_ASSET_PATH);
@@ -194,13 +182,10 @@ describe(
         expect(tools.map((tool) => tool.name)).toEqual([
           "show_template",
           "read_template",
-          "load_bundle",
           "set_citations",
           "get_view_state",
           "set_view_state",
           "session_state",
-          "close",
-          "session_suspend",
         ]);
         expect(tools.map((tool) => tool.name)).not.toContain("save");
 
@@ -235,8 +220,8 @@ describe(
         expect(updatedViewState.isError).not.toBe(true);
         expect(session.state().meta).toMatchObject({
           revision: 0,
-          dirty: false,
-          confirmedCid: SAMPLE_CID,
+          readOnly: true,
+          bundleCid: SAMPLE_CID,
           viewStateSeq: 1,
           viewState: {
             inputs: { name: "demo-app", description: "preview" },
@@ -301,7 +286,7 @@ describe(
         expect(cited.isError).not.toBe(true);
         expect(session.state().meta).toMatchObject({
           revision: 0,
-          dirty: false,
+          readOnly: true,
           citations: { seq: 1, ...directive },
         });
         const citedState = await client.callTool({
@@ -311,32 +296,6 @@ describe(
         expect(citedState.structuredContent).toMatchObject({
           meta: { citations: { seq: 1, ...directive } },
         });
-
-        const loaded = await client.callTool({
-          name: "load_bundle",
-          arguments: { bundleCid: NEXT_CID },
-        });
-        expect(loaded.isError).not.toBe(true);
-        expect(session.state()).toMatchObject({
-          model: { title: "Next Template", cid: NEXT_CID },
-          meta: {
-            revision: 1,
-            confirmedCid: NEXT_CID,
-            dirty: false,
-            readOnly: true,
-            bundle: { cid: NEXT_CID },
-          },
-        });
-        const updated = await client.callTool({
-          name: "show_template",
-          arguments: {},
-        });
-        expect(updated.structuredContent).toMatchObject({
-          revision: 1,
-          bundleCid: NEXT_CID,
-          title: "Next Template",
-        });
-        await expect(session.save()).rejects.toThrow();
       } finally {
         await client.close();
         await server.close();
@@ -346,328 +305,99 @@ describe(
   },
 );
 
-function createInMemoryChannelPair(name: string) {
-  let closed = false;
-  const leftMessages = new Set<(message: Record<string, unknown>) => void>();
-  const rightMessages = new Set<(message: Record<string, unknown>) => void>();
-  const leftQueue: Record<string, unknown>[] = [];
-  const rightQueue: Record<string, unknown>[] = [];
-  const leftCloses = new Set<(reason?: string) => void>();
-  const rightCloses = new Set<(reason?: string) => void>();
-
-  const closeAll = (reason?: string) => {
-    if (closed) return;
-    closed = true;
-    for (const listener of [...leftCloses]) listener(reason);
-    for (const listener of [...rightCloses]) listener(reason);
-    leftMessages.clear();
-    rightMessages.clear();
-    leftQueue.length = 0;
-    rightQueue.length = 0;
-    leftCloses.clear();
-    rightCloses.clear();
-  };
-
-  const makeSide = (
-    channelId: string,
-    myMessages: Set<(message: Record<string, unknown>) => void>,
-    myQueue: Record<string, unknown>[],
-    peerMessages: Set<(message: Record<string, unknown>) => void>,
-    peerQueue: Record<string, unknown>[],
-    myCloses: Set<(reason?: string) => void>,
-  ) => ({
-    channelId,
-    name,
-    get closed() {
-      return closed;
-    },
-    send(message: Record<string, unknown>) {
-      if (closed) return Promise.reject(new Error("Channel closed"));
-      const cloned = structuredClone(message);
-      queueMicrotask(() => {
-        if (closed) return;
-        if (peerMessages.size === 0) {
-          peerQueue.push(cloned);
-          return;
-        }
-        for (const listener of [...peerMessages]) listener(cloned);
-      });
-      return Promise.resolve();
-    },
-    onMessage(listener: (message: Record<string, unknown>) => void) {
-      if (closed) return () => {};
-      myMessages.add(listener);
-      if (myQueue.length > 0) {
-        const queued = myQueue.splice(0, myQueue.length);
-        queueMicrotask(() => {
-          if (closed) return;
-          for (const message of queued) listener(message);
-        });
-      }
-      return () => {
-        myMessages.delete(listener);
-      };
-    },
-    onClose(listener: (reason?: string) => void) {
-      if (closed) return () => {};
-      myCloses.add(listener);
-      return () => {
-        myCloses.delete(listener);
-      };
-    },
-    close(reason?: string) {
-      closeAll(reason);
-      return Promise.resolve();
-    },
+describe("Template Viewer ui_asset_chunk helper", { tags: ["unit"] }, () => {
+  it("reads chunked UI assets from string or Uint8Array readers and validates bounds", async () => {
+    const manifest = JSON.stringify({
+      chunked: true,
+      count: 2,
+      totalBytes: 12,
+    });
+    const files: Record<string, Uint8Array> = {
+      "resources/mcp/ui-manifest.json": new TextEncoder().encode(manifest),
+      "resources/mcp/ui-chunk-0.b64": new TextEncoder().encode("AAAA"),
+      "resources/mcp/ui-chunk-1.b64": new TextEncoder().encode("BBBB"),
+    };
+    const readBinary = (path: string) => {
+      const value = files[path];
+      if (!value) return Promise.reject(new Error(`Missing ${path}`));
+      return Promise.resolve(value);
+    };
+    await expect(readUiAssetChunk(0, readBinary)).resolves.toEqual({
+      part: 0,
+      count: 2,
+      totalBytes: 12,
+      dataBase64: "AAAA",
+    });
+    await expect(
+      readUiAssetChunk(1, (path) =>
+        Promise.resolve(new TextDecoder().decode(files[path])),
+      ),
+    ).resolves.toEqual({
+      part: 1,
+      count: 2,
+      totalBytes: 12,
+      dataBase64: "BBBB",
+    });
+    await expect(readUiAssetChunk(2, readBinary)).rejects.toThrow(RangeError);
+    await expect(readUiAssetChunk(-1, readBinary)).rejects.toThrow(RangeError);
+    await expect(
+      readUiAssetChunk(0, () =>
+        Promise.resolve(
+          JSON.stringify({ chunked: false, count: 0, totalBytes: 0 }),
+        ),
+      ),
+    ).rejects.toThrow(RangeError);
   });
 
-  return {
-    appChannel: makeSide(
-      "ch-template-app",
-      leftMessages,
-      leftQueue,
-      rightMessages,
-      rightQueue,
-      leftCloses,
-    ),
-    hostChannel: makeSide(
-      "ch-template-host",
-      rightMessages,
-      rightQueue,
-      leftMessages,
-      leftQueue,
-      rightCloses,
-    ),
-  };
-}
+  it("constructs and stops a kernel app via createTemplateViewerKernelApp", async () => {
+    const app = createTemplateViewerKernelApp();
+    expect(typeof app.request).toBe("function");
+    expect(typeof app.notify).toBe("function");
+    expect(typeof app.stop).toBe("function");
+    await app.stop?.(undefined as never);
+  });
 
-function createHostTransport(endpoint: {
-  readonly closed: boolean;
-  send(message: Record<string, unknown>): Promise<void>;
-  onMessage(listener: (message: Record<string, unknown>) => void): () => void;
-  onClose(listener: (reason?: string) => void): () => void;
-  close(reason?: string): Promise<void>;
-}): Transport {
-  let unsubMessage: (() => void) | undefined;
-  let unsubClose: (() => void) | undefined;
-  const transport: Transport = {
-    start() {
-      unsubMessage = endpoint.onMessage((message) => {
-        transport.onmessage?.(message as unknown as JSONRPCMessage);
-      });
-      unsubClose = endpoint.onClose(() => {
-        transport.onclose?.();
-      });
-      return Promise.resolve();
-    },
-    send(message) {
-      return endpoint.send(
-        JSON.parse(JSON.stringify(message)) as Record<string, unknown>,
-      );
-    },
-    async close() {
-      unsubMessage?.();
-      unsubClose?.();
-      if (!endpoint.closed) {
-        await endpoint.close("client-closed");
+  it("exposes ui_asset_chunk tool when createTemplateViewer receives readAsset", async () => {
+    const loader = await createMemoryLoader();
+    const viewer = createTemplateViewer((path) => {
+      if (path === "resources/mcp/ui-manifest.json") {
+        return Promise.resolve(
+          JSON.stringify({ chunked: true, count: 1, totalBytes: 4 }),
+        );
       }
-    },
-  };
-  return transport;
-}
-
-describe(
-  "TC-30: Template Viewer graceful shutdown negotiation",
-  { tags: ["mock"] },
-  () => {
-    it("automatically negotiates read-only CLEAN_CLOSE submitting inputCid via runViewer", async () => {
-      const { runViewer: realRunViewer } =
-        await vi.importActual<typeof ViewerSdk>("@ipab/viewer-sdk");
-
-      const files: Record<string, string> = {
-        ".bundle.yaml": JSON.stringify({
-          title: "Demo Template",
-          description: "Read-only template fixture",
-          entry: "template.yaml",
-          type: ".bundle-type.yaml",
-        }),
-        ".bundle-type.yaml": JSON.stringify(templateBundleType),
-        "template.yaml": BASE_TEMPLATE_YAML,
-        "project/package.json.liquid": '{"name": {{ name | json }}}',
-        "project/README.md": "# Hello\n",
-      };
-      const appCid = (
-        await encodeSchema({
-          contentType: "application/json",
-          schema: { const: "template-viewer-app-cid" },
-        })
-      ).cid.toString();
-
-      type RegisteredShutdownHandler = Parameters<
-        NonNullable<ViewerHostContext["onShutdownRequest"]>
-      >[0];
-      let resolveHandler!: (handler: RegisteredShutdownHandler) => void;
-      const handlerReady = new Promise<RegisteredShutdownHandler>((resolve) => {
-        resolveHandler = resolve;
-      });
-      const disposeShutdown = vi.fn();
-      const cancelOpenSession = vi.fn(() => Promise.resolve());
-      const deriveBundle = vi.fn(() =>
-        Promise.reject(new Error("Read-only viewer must not derive")),
-      );
-      const submitBundleResult = vi.fn<ViewerHostContext["submitBundleResult"]>(
-        () => Promise.resolve(),
-      );
-      const { appChannel, hostChannel } = createInMemoryChannelPair(
-        IPAB_MCP_CHANNEL_NAME,
-      );
-
-      const hostContext: ViewerHostContext = {
-        abiVersion: 1,
-        appCid,
-        capabilities: new Set([
-          "channels",
-          "open-session",
-          "shutdown-negotiation",
-        ]),
-        get(targetCid, path) {
-          if (targetCid === appCid && path === MCP_VIEWER_ASSET_PATH) {
-            return Promise.resolve({
-              type: "file",
-              cid: appCid,
-              content: streamOf(
-                '<!doctype html><html><body><div id="ipab-mcp-viewer"></div></body></html>',
-              ),
-            });
-          }
-          if (targetCid !== SAMPLE_CID) {
-            return Promise.reject(new Error(`Unexpected CID: ${targetCid}`));
-          }
-          if (path === undefined) {
-            return Promise.resolve({
-              type: "directory",
-              cid: SAMPLE_CID,
-              entries: [
-                { name: ".bundle.yaml", type: "file", cid: SAMPLE_CID },
-                { name: ".bundle-type.yaml", type: "file", cid: SAMPLE_CID },
-                { name: "template.yaml", type: "file", cid: SAMPLE_CID },
-                { name: "project", type: "directory", cid: SAMPLE_CID },
-              ],
-            });
-          }
-          if (path === "project") {
-            return Promise.resolve({
-              type: "directory",
-              cid: SAMPLE_CID,
-              entries: [
-                { name: "package.json.liquid", type: "file", cid: SAMPLE_CID },
-                { name: "README.md", type: "file", cid: SAMPLE_CID },
-              ],
-            });
-          }
-          const content = files[path];
-          if (content === undefined) {
-            return Promise.reject(new Error(`Missing fixture file: ${path}`));
-          }
-          return Promise.resolve({
-            type: "file",
-            cid: SAMPLE_CID,
-            content: streamOf(content),
-          });
-        },
-        put() {
-          return Promise.reject(new Error("Read-only viewer must not put"));
-        },
-        openChannel(name) {
-          expect(name).toBe(IPAB_MCP_CHANNEL_NAME);
-          return Promise.resolve(appChannel);
-        },
-        beginOpenSession() {
-          return Promise.resolve();
-        },
-        cancelOpenSession,
-        deriveBundle,
-        submitBundleResult,
-        onShutdownRequest(handler) {
-          resolveHandler(handler);
-          return disposeShutdown;
-        },
-      };
-
-      const running = realRunViewer({
-        viewer: templateViewer,
-        bundleCid: SAMPLE_CID,
-        context: hostContext,
-      });
-      const client = new Client({
-        name: "template-viewer-shutdown-test",
-        version: "1.0.0",
-      });
-      await client.connect(createHostTransport(hostChannel));
-
-      try {
-        const handler = await handlerReady;
-        const shown = await client.callTool({
-          name: "show_template",
-          arguments: {},
-        });
-        expect(shown.isError).not.toBe(true);
-
-        // Cancelled finalize must skip teardown.
-        const cancelledAc = new AbortController();
-        const cancelledReq: ShutdownRequest = {
-          requestId: "req-template-cancel",
-          reason: "user_close",
-          graceMs: 5_000,
-          requestedAt: new Date().toISOString(),
-          signal: cancelledAc.signal,
-        };
-        const cancelledDecision = await handler(cancelledReq);
-        expect(cancelledDecision).toMatchObject({
-          accepted: true,
-          code: "CLEAN_CLOSE",
-        });
-        if (!cancelledDecision || !cancelledDecision.accepted) {
-          throw new Error("Expected accepted shutdown decision");
-        }
-        cancelledAc.abort(new Error("cancelled"));
-        await cancelledDecision.finalize?.();
-        expect(submitBundleResult).not.toHaveBeenCalled();
-        expect(appChannel.closed).toBe(false);
-
-        // Normal shutdown submits inputCid with CLEAN_CLOSE.
-        const request: ShutdownRequest = {
-          requestId: "req-template-close",
-          reason: "user_close",
-          graceMs: 5_000,
-          requestedAt: new Date().toISOString(),
-          signal: new AbortController().signal,
-        };
-        const decision = await handler(request);
-        expect(decision).toMatchObject({
-          accepted: true,
-          code: "CLEAN_CLOSE",
-        });
-        if (!decision || !decision.accepted) {
-          throw new Error("Expected accepted shutdown decision");
-        }
-        await decision.finalize?.();
-
-        const outcome = await running;
-        expect(outcome).toEqual({
-          status: "closed",
-          bundleCid: SAMPLE_CID,
-          revision: 0,
-        });
-        expect(submitBundleResult).toHaveBeenCalledTimes(1);
-        expect(submitBundleResult.mock.calls[0]?.[0]).toBe(SAMPLE_CID);
-        expect(deriveBundle).not.toHaveBeenCalled();
-        expect(cancelOpenSession).not.toHaveBeenCalled();
-        expect(disposeShutdown).toHaveBeenCalledTimes(1);
-        expect(appChannel.closed).toBe(true);
-      } finally {
-        await client.close();
+      if (path === "resources/mcp/ui-chunk-0.b64") {
+        return Promise.resolve("dGVzdA==");
       }
+      return Promise.reject(new Error(`Unexpected asset ${path}`));
     });
-  },
-);
+    const session = await createViewerSession({
+      viewer,
+      bundleCid: SAMPLE_CID,
+      loader,
+    });
+    const server = createViewerMcpServer(viewer, session, {
+      readAppAsset: () => Promise.resolve(new TextEncoder().encode("<html/>")),
+    });
+    const client = new Client({ name: "chunk-test", version: "1.0.0" });
+    const [left, right] = InMemoryTransport.createLinkedPair();
+    await server.connect(right);
+    await client.connect(left);
+    try {
+      const res = await client.callTool({
+        name: "ui_asset_chunk",
+        arguments: { part: 0 },
+      });
+      expect(res.isError).not.toBe(true);
+      expect(res.structuredContent).toEqual({
+        part: 0,
+        count: 1,
+        totalBytes: 4,
+        dataBase64: "dGVzdA==",
+      });
+    } finally {
+      await client.close();
+      await server.close();
+      await session.close();
+    }
+  });
+});

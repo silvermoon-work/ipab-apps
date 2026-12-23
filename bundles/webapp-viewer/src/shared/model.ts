@@ -54,23 +54,15 @@ export const descriptorSchema = z
 
 export type WebAppDescriptor = z.infer<typeof descriptorSchema>;
 
-export const STATIC_ASSET_URL_PATTERN =
-  /^http:\/\/127\.0\.0\.1:\d+\/ui\/s\/[a-f0-9]{48}\/a\/[a-f0-9]{32}\/.+$/;
-
 export const webAppAssetSchema = z
   .object({
     path: z.string().min(1).max(1024),
     mimeType: z.string().min(1),
-    encoding: z.enum(["utf8", "base64", "url"]),
+    encoding: z.enum(["utf8", "base64"]),
     content: z.string(),
     sizeBytes: z.number().int().nonnegative(),
   })
-  .strict()
-  .refine(
-    (asset) =>
-      asset.encoding !== "url" || STATIC_ASSET_URL_PATTERN.test(asset.content),
-    "Static asset URL must be a valid loopback ipab.static assets endpoint.",
-  );
+  .strict();
 
 export type WebAppAsset = z.infer<typeof webAppAssetSchema>;
 

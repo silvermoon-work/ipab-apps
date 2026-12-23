@@ -2,43 +2,37 @@ import {
   createViewerSession,
   createViewerMcpServer,
   MCP_APPS_MIME_TYPE,
-  type ViewerStorage,
+  type ViewerBundleLoader,
 } from "@ipab/viewer-sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it, vi } from "vitest";
 import {
+  createWebAppViewer,
+  readUiAssetChunk,
   supportedTypes,
   VIEW_ASSET,
   VIEW_URI,
   webAppCodec,
   webAppViewer,
 } from "../src/server/app.js";
+import { formatSelectionsModelContext } from "../src/shared/model.js";
 import { CID, makeBundle } from "./fixtures.js";
 
 describe("Web App read-only Viewer MCP contract", { tags: ["unit"] }, () => {
-  it("exposes read-only viewer tools, ui:// view resource, and rejects writes", async () => {
+  it("exposes read-only viewer tools and ui:// view resource", async () => {
     expect("save" in webAppCodec).toBe(false);
     const declared = await supportedTypes(webAppViewer);
     expect(declared).toHaveLength(1);
 
     const bundle = await makeBundle();
-    const nextCid =
-      "bafybeidpkf35q7n4zbu4fsmln3s2sifwb6ergcv5mtrbeiomcthjaaj4xm";
-    const save = vi.fn(() =>
-      Promise.reject(new Error("Read-only viewer must not save")),
-    );
-    const submit = vi.fn(() => Promise.resolve());
-    const storage: ViewerStorage = {
-      open: (cid) => Promise.resolve({ ...bundle, cid }),
-      save,
-      submit,
+    const loader: ViewerBundleLoader = {
+      open: (cid: string) => Promise.resolve({ ...bundle, cid }),
     };
     const session = await createViewerSession({
       viewer: webAppViewer,
       bundleCid: CID,
-      storage,
-      readOnly: true,
+      loader,
     });
 
     const readAppAsset = vi.fn((path: string) => {
@@ -61,13 +55,11 @@ describe("Web App read-only Viewer MCP contract", { tags: ["unit"] }, () => {
       expect(tools.map((tool) => tool.name)).toEqual([
         "show_web_app",
         "read_descriptor",
-        "load_bundle",
+        "ui_asset_chunk",
         "set_citations",
         "get_view_state",
         "set_view_state",
         "session_state",
-        "close",
-        "session_suspend",
       ]);
 
       const initialViewState = await client.callTool({
@@ -87,7 +79,7 @@ describe("Web App read-only Viewer MCP contract", { tags: ["unit"] }, () => {
       expect(updatedViewState.isError).not.toBe(true);
       expect(session.state().meta).toMatchObject({
         revision: 0,
-        dirty: false,
+        readOnly: true,
         viewStateSeq: 1,
         viewState: { currentPage: "web/pages/about.html" },
       });
@@ -117,9 +109,6 @@ describe("Web App read-only Viewer MCP contract", { tags: ["unit"] }, () => {
         text: expect.stringContaining('id="web-app"') as unknown,
       });
 
-      await expect(session.save()).rejects.toThrow();
-      expect(save).not.toHaveBeenCalled();
-
       const citations = [
         {
           locator: "web-app:stage:web/index.html",
@@ -134,31 +123,128 @@ describe("Web App read-only Viewer MCP contract", { tags: ["unit"] }, () => {
       expect(annotated.isError).not.toBe(true);
       expect(session.state().meta).toMatchObject({
         revision: 0,
-        dirty: false,
+        readOnly: true,
         citations: { citations, panelOpen: true, picking: true, focus: 2 },
       });
-      const loaded = await client.callTool({
-        name: "load_bundle",
-        arguments: { bundleCid: nextCid },
-      });
-      expect(loaded.isError).not.toBe(true);
-      expect(session.state()).toMatchObject({
-        model: { bundleCid: nextCid },
-        meta: {
-          revision: 1,
-          confirmedCid: nextCid,
-          dirty: false,
-          readOnly: true,
-          viewState: { currentPage: "web/index.html" },
-        },
-      });
-      const closed = await client.callTool({ name: "close", arguments: {} });
-      expect(closed.isError).not.toBe(true);
-      expect(submit).toHaveBeenCalledWith(nextCid, expect.anything());
     } finally {
       await client.close();
       await server.close();
       await session.close();
     }
+  });
+
+  it("reads chunked UI assets from string or binary readers and rejects out-of-range parts", async () => {
+    const manifest = JSON.stringify({
+      chunked: true,
+      count: 2,
+      totalBytes: 10,
+    });
+    const encoder = new TextEncoder();
+    const binaryReader = vi.fn((path: string) => {
+      if (path.endsWith("ui-manifest.json")) {
+        return Promise.resolve(encoder.encode(manifest));
+      }
+      if (path.endsWith("ui-chunk-0.b64")) {
+        return Promise.resolve(encoder.encode("AAAA"));
+      }
+      return Promise.resolve("BBBB");
+    });
+
+    await expect(readUiAssetChunk(0, binaryReader)).resolves.toEqual({
+      part: 0,
+      count: 2,
+      totalBytes: 10,
+      dataBase64: "AAAA",
+    });
+    await expect(readUiAssetChunk(1, binaryReader)).resolves.toEqual({
+      part: 1,
+      count: 2,
+      totalBytes: 10,
+      dataBase64: "BBBB",
+    });
+    await expect(readUiAssetChunk(2, binaryReader)).rejects.toThrow(RangeError);
+    await expect(
+      readUiAssetChunk(0, () =>
+        Promise.resolve(
+          JSON.stringify({ chunked: false, count: 0, totalBytes: 5 }),
+        ),
+      ),
+    ).rejects.toThrow(RangeError);
+
+    const viewer = createWebAppViewer(binaryReader);
+    const bundle = await makeBundle();
+    const session = await createViewerSession({
+      viewer,
+      bundleCid: CID,
+      loader: { open: (cid: string) => Promise.resolve({ ...bundle, cid }) },
+    });
+    const server = createViewerMcpServer(viewer, session, {
+      readAppAsset: () => Promise.resolve(encoder.encode("<html></html>")),
+    });
+    const client = new Client({ name: "chunk-test", version: "1.0.0" });
+    const [left, right] = InMemoryTransport.createLinkedPair();
+    await server.connect(right);
+    await client.connect(left);
+    try {
+      const res = await client.callTool({
+        name: "ui_asset_chunk",
+        arguments: { part: 0 },
+      });
+      expect(res.isError).not.toBe(true);
+      expect(res.structuredContent).toEqual({
+        part: 0,
+        count: 2,
+        totalBytes: 10,
+        dataBase64: "AAAA",
+      });
+    } finally {
+      await client.close();
+      await server.close();
+      await session.close();
+    }
+  });
+
+  it("formats selection model context with short, long, and empty text excerpts", async () => {
+    const bundle = await makeBundle();
+    const model = await webAppCodec.load({ ...bundle, cid: CID }, {});
+    const ctx = formatSelectionsModelContext(model, [
+      {
+        id: "sel-1",
+        kind: "element",
+        pagePath: "web/index.html",
+        selector: "h1",
+        tag: "h1",
+        text: "Short",
+        htmlExcerpt: "<h1>Short</h1>",
+        rect: { x: 10.4, y: 20.6, width: 100.2, height: 30.8 },
+      },
+      {
+        id: "sel-2",
+        kind: "text",
+        pagePath: "web/index.html",
+        selector: "section.hero",
+        tag: "section",
+        text: "A very long selection text that exceeds twenty-eight characters",
+        htmlExcerpt: "",
+        rect: { x: 0, y: 0, width: 50, height: 40 },
+      },
+      {
+        id: "sel-3",
+        kind: "element",
+        pagePath: "web/index.html",
+        selector: "img.logo",
+        tag: "img",
+        text: "",
+        htmlExcerpt: "",
+        rect: { x: 1, y: 2, width: 3, height: 4 },
+      },
+    ]);
+    expect(ctx.content).toHaveLength(3);
+    expect(ctx.content[0]?.text).toContain('#1 h1 "Short"');
+    expect(ctx.content[0]?.text).toContain("```html\n<h1>Short</h1>\n```");
+    expect(ctx.content[1]?.text).toContain(
+      '#2 section.hero "A very long selection tex..."',
+    );
+    expect(ctx.content[2]?.text).toContain("#3 img.logo\n");
   });
 });

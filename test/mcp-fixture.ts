@@ -1,5 +1,22 @@
-import { execFile, spawn } from "node:child_process";
 import {
+  MAX_PAYLOAD_BYTES,
+  decodePayloadBytes,
+  encodePayloadBytes,
+} from "@ipab/app-sdk";
+import { spawnKernel } from "@ipab/kernel";
+import {
+  KernelClient,
+  type KernelInfo,
+  type PublicJwk,
+} from "@ipab/kernel-client";
+import {
+  createHash,
+  generateKeyPairSync,
+  sign as cryptoSign,
+  type KeyObject,
+} from "node:crypto";
+import {
+  chmod,
   mkdir,
   mkdtemp,
   readFile,
@@ -10,165 +27,401 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { promisify } from "node:util";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
-export async function mcpFixture(cli: string) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "ipab-mcp-test-")));
+const TEXT_ENCODER = new TextEncoder();
+const TEXT_DECODER = new TextDecoder();
+
+function toBase64Url(input: Uint8Array | string): string {
+  const bytes = typeof input === "string" ? TEXT_ENCODER.encode(input) : input;
+  return Buffer.from(bytes).toString("base64url");
+}
+
+function signCompactJws(
+  header: Record<string, unknown>,
+  payload: Record<string, unknown>,
+  privateKey: KeyObject,
+): string {
+  const signingInput = `${toBase64Url(JSON.stringify(header))}.${toBase64Url(JSON.stringify(payload))}`;
+  const signature = cryptoSign(
+    null,
+    Buffer.from(signingInput, "utf8"),
+    privateKey,
+  );
+  return `${signingInput}.${toBase64Url(signature)}`;
+}
+
+export interface McpToolCallResult {
+  content: Array<{ type: string; text?: string }>;
+  structuredContent?: Record<string, unknown>;
+  isError?: boolean;
+}
+
+export interface McpResourceReadResult {
+  contents: Array<{ uri: string; mimeType?: string; text?: string }>;
+}
+
+export interface McpKernelSession {
+  readonly sessionId: string;
+  readonly maxRequestBytes: number;
+  readonly maxResponseBytes: number;
+  request(method: string, params?: Record<string, unknown>): Promise<unknown>;
+  notify(method: string, params?: Record<string, unknown>): Promise<void>;
+  initialize(): Promise<unknown>;
+  listTools(): Promise<Array<{ name: string; description?: string }>>;
+  callTool(
+    name: string,
+    args?: Record<string, unknown>,
+  ): Promise<McpToolCallResult>;
+  listResources(): Promise<Array<{ uri: string; mimeType?: string }>>;
+  readResource(uri: string): Promise<McpResourceReadResult>;
+  stop(): Promise<void>;
+}
+
+export interface KernelTestFixture {
+  readonly root: string;
+  readonly stateDir: string;
+  readonly client: KernelClient;
+  readonly info: KernelInfo;
+  readonly trustRoot: string;
+  readonly publicJwk: PublicJwk;
+  uploadCar(carPath: string): Promise<string>;
+  approveApp(appCid: string): Promise<{ initialTrusted: boolean }>;
+  startMcpSession(appCid: string, argv?: string[]): Promise<McpKernelSession>;
+  close(): Promise<void>;
+}
+
+export async function kernelFixture(): Promise<KernelTestFixture> {
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), "ipab-kernel-e2e-")),
+  );
   const stateDir = join(root, "state");
-  const home = join(root, "home");
-  await mkdir(home);
-  const env = {
-    ...process.env,
-    HOME: home,
-    USERPROFILE: home,
-    LOCALAPPDATA: home,
-    XDG_DATA_HOME: home,
-    TASK_CONTENT_CONFIG: join(root, "store.json"),
-    IPAB_DAEMON_UI_PORT: "0",
+  await mkdir(stateDir, { recursive: true });
+  const trustRootPath = join(root, "trust-root.jwk.json");
+
+  const generateIdentity = () => {
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const exportedJwk = publicKey.export({ format: "jwk" });
+    if (
+      exportedJwk.kty !== "OKP" ||
+      exportedJwk.crv !== "Ed25519" ||
+      typeof exportedJwk.x !== "string"
+    ) {
+      throw new Error("Unexpected Ed25519 JWK export");
+    }
+    const publicJwk: PublicJwk = {
+      kty: "OKP",
+      crv: "Ed25519",
+      x: exportedJwk.x,
+    };
+    const keyId = createHash("sha256")
+      .update(JSON.stringify({ crv: "Ed25519", kty: "OKP", x: publicJwk.x }))
+      .digest("base64url");
+    return { publicJwk, privateKey, keyId };
   };
+
+  const coldRoot = generateIdentity();
+  const deviceIdentity = generateIdentity();
   await writeFile(
-    env.TASK_CONTENT_CONFIG,
-    JSON.stringify({ backend: "local", dataDir: join(root, "blocks") }),
+    trustRootPath,
+    JSON.stringify(coldRoot.publicJwk, null, 2),
+    "utf8",
   );
-  const daemon = spawn(
-    process.execPath,
-    [cli, "--state-dir", stateDir, "daemon", "run"],
-    { env, stdio: ["ignore", "ignore", "pipe"], shell: false },
+  await chmod(trustRootPath, 0o400);
+
+  const kernel = spawnKernel(
+    [
+      "--state-dir",
+      stateDir,
+      "--trust-root",
+      trustRootPath,
+      "--init-trust",
+      "--node-bin",
+      process.execPath,
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] },
   );
+
   let diagnostic = "";
-  daemon.stderr.on("data", (chunk: Buffer) => {
+  kernel.stdout?.on("data", (chunk: Buffer) => {
     diagnostic += chunk.toString();
   });
+  kernel.stderr?.on("data", (chunk: Buffer) => {
+    diagnostic += chunk.toString();
+  });
+
   const exited = new Promise<void>((resolve, reject) => {
-    daemon.once("error", reject);
-    daemon.once("close", () => {
+    kernel.once("error", reject);
+    kernel.once("close", () => {
       resolve();
     });
   });
-  const client = new Client(
-    { name: "incubator-test", version: "1" },
-    {
-      capabilities: {
-        extensions: {
-          "io.modelcontextprotocol/ui": {
-            mimeTypes: ["text/html;profile=mcp-app"],
-          },
-        },
-      },
-    },
-  );
-  let endpoint: { url: string; token: string } | undefined;
+
+  const client = new KernelClient({ stateDir });
+  const startedSessions = new Set<string>();
+  let decisionCounter = 0;
+
   const close = async () => {
     const errors: unknown[] = [];
-    for (const cleanup of [
-      () => client.close(),
-      async () => {
-        if (
-          endpoint &&
-          daemon.exitCode === null &&
-          daemon.signalCode === null
-        ) {
-          const deadline = Date.now() + 5_000;
-          let response: Response;
-          for (;;) {
-            response = await fetch(
-              new URL("/v1/daemon/shutdown", endpoint.url),
-              {
-                method: "POST",
-                headers: { Authorization: `Bearer ${endpoint.token}` },
-                signal: AbortSignal.timeout(5_000),
-              },
-            );
-            if (response.status !== 409 || Date.now() >= deadline) break;
-            await delay(100);
-          }
-          if (!response.ok)
-            throw new Error(`Test Daemon shutdown failed: ${response.status}`);
-        }
-      },
-      async () => {
-        const deadline = Date.now() + 5_000;
-        while (
-          daemon.exitCode === null &&
-          daemon.signalCode === null &&
-          Date.now() < deadline
-        )
-          await delay(50);
-        const forced = daemon.exitCode === null && daemon.signalCode === null;
-        if (forced) daemon.kill();
-        await exited;
-        if (forced) throw new Error("Test Daemon did not stop gracefully");
-      },
-      () => rm(root, { recursive: true, force: true }),
-    ]) {
+    for (const sessionId of [...startedSessions]) {
+      startedSessions.delete(sessionId);
       try {
-        await cleanup();
-      } catch (error) {
-        errors.push(error);
+        await client.session.stop({ sessionId });
+      } catch {
+        try {
+          await client.session.kill({ sessionId });
+        } catch {
+          // Best-effort session cleanup.
+        }
       }
     }
-    if (errors.length)
-      throw new AggregateError(errors, "Test Daemon cleanup failed");
-  };
-  try {
-    const deadline = Date.now() + 30_000;
-    while (!endpoint) {
-      if (daemon.exitCode !== null || Date.now() >= deadline)
-        throw new Error(`Test Daemon failed to start: ${diagnostic}`);
-      try {
-        const value: unknown = JSON.parse(
-          await readFile(
-            join(stateDir, "swarm-daemon", "endpoint.json"),
-            "utf8",
-          ),
-        );
-        if (
-          !value ||
-          typeof value !== "object" ||
-          !("port" in value) ||
-          typeof value.port !== "number" ||
-          !("token" in value) ||
-          typeof value.token !== "string"
-        )
-          throw new Error("Invalid test Daemon endpoint");
-        endpoint = {
-          url: `http://127.0.0.1:${value.port}/`,
-          token: value.token,
-        };
-      } catch (error) {
-        if (
-          !(error instanceof Error) ||
-          !("code" in error) ||
-          error.code !== "ENOENT"
-        )
-          throw error;
+    try {
+      if (kernel.exitCode === null && kernel.signalCode === null) {
+        kernel.kill();
+      }
+      const deadline = Date.now() + 5_000;
+      while (
+        kernel.exitCode === null &&
+        kernel.signalCode === null &&
+        Date.now() < deadline
+      ) {
         await delay(50);
       }
+      await exited;
+    } catch (error) {
+      errors.push(error);
     }
-    const transport = new StdioClientTransport({
-      command: process.execPath,
-      args: [cli, "--state-dir", stateDir, "mcp"],
-      env,
-      stderr: "pipe",
-    });
-    transport.stderr?.on("data", (chunk: Buffer) => {
-      diagnostic += chunk.toString();
-    });
-    await client.connect(transport);
+    try {
+      await chmod(trustRootPath, 0o600).catch(() => undefined);
+      await rm(root, { recursive: true, force: true });
+    } catch (error) {
+      errors.push(error);
+    }
+    if (errors.length > 0) {
+      throw new AggregateError(errors, "Kernel test fixture cleanup failed");
+    }
+  };
+
+  try {
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      if (kernel.exitCode !== null || Date.now() >= deadline) {
+        throw new Error(`ipab-kernel failed to start: ${diagnostic}`);
+      }
+      try {
+        await client.kernel.ping();
+        break;
+      } catch {
+        await delay(100);
+      }
+    }
+
+    const info = await client.kernel.inspect();
+    if (info.abiVersion !== "1.0.0") {
+      throw new Error(
+        `Expected ipab-kernel ABI 1.0.0, received "${info.abiVersion}"`,
+      );
+    }
+
+    const authority = await client.trust.inspect();
+    const trustRoot = authority.root;
+    const roster = signCompactJws(
+      { alg: "EdDSA", kid: trustRoot, typ: "ipab-roster-v1+jws" },
+      {
+        root: trustRoot,
+        generation: "1",
+        epoch: "1",
+        members: [{ deviceId: info.deviceId, key: deviceIdentity.publicJwk }],
+      },
+      coldRoot.privateKey,
+    );
+    await client.trust.install({ roster });
+
+    const uploadCar = async (carPath: string): Promise<string> => {
+      const bytes = await readFile(carPath);
+      const receipt = await client.uploadCar(bytes);
+      return receipt.cid;
+    };
+
+    const approveApp = async (
+      appCid: string,
+    ): Promise<{ initialTrusted: boolean }> => {
+      const before = await client.trust.evaluate({
+        appCid,
+        deviceId: info.deviceId,
+      });
+      if (before.trusted) {
+        return { initialTrusted: true };
+      }
+      decisionCounter += 1;
+      const decision = signCompactJws(
+        {
+          alg: "EdDSA",
+          kid: deviceIdentity.keyId,
+          typ: "ipab-decision-v1+jws",
+        },
+        {
+          root: trustRoot,
+          epoch: before.epoch,
+          appCid,
+          deviceId: info.deviceId,
+          action: "approve",
+          counter: String(decisionCounter),
+          barrier: before.barrier,
+        },
+        deviceIdentity.privateKey,
+      );
+      await client.trust.apply({ decision });
+      const after = await client.trust.evaluate({
+        appCid,
+        deviceId: info.deviceId,
+      });
+      if (!after.trusted) {
+        throw new Error(`Failed to approve app ${appCid} in trust database`);
+      }
+      return { initialTrusted: false };
+    };
+
+    const startMcpSession = async (
+      appCid: string,
+      argv: string[] = [],
+    ): Promise<McpKernelSession> => {
+      const snapshot = await client.session.start({ appCid, argv });
+      const sessionId = snapshot.process.sessionId;
+      startedSessions.add(sessionId);
+      let nextId = 1;
+      let maxRequestBytes = 0;
+      let maxResponseBytes = 0;
+
+      const request = async (
+        method: string,
+        params?: Record<string, unknown>,
+      ): Promise<unknown> => {
+        const id = nextId++;
+        const raw = TEXT_ENCODER.encode(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id,
+            method,
+            ...(params !== undefined ? { params } : {}),
+          }),
+        );
+        if (raw.byteLength > maxRequestBytes) {
+          maxRequestBytes = raw.byteLength;
+        }
+        if (raw.byteLength > MAX_PAYLOAD_BYTES) {
+          throw new Error(
+            `JSON-RPC request "${method}" (${String(raw.byteLength)} bytes) exceeds ${String(MAX_PAYLOAD_BYTES)} bytes`,
+          );
+        }
+        const reply = await client.session.request({
+          sessionId,
+          payload: encodePayloadBytes(raw),
+          timeoutMilliseconds: 30_000,
+        });
+        const decoded = decodePayloadBytes(reply);
+        if (decoded.byteLength > maxResponseBytes) {
+          maxResponseBytes = decoded.byteLength;
+        }
+        if (decoded.byteLength > MAX_PAYLOAD_BYTES) {
+          throw new Error(
+            `JSON-RPC response for "${method}" (${String(decoded.byteLength)} bytes) exceeds ${String(MAX_PAYLOAD_BYTES)} bytes`,
+          );
+        }
+        const parsed = JSON.parse(TEXT_DECODER.decode(decoded)) as {
+          result?: unknown;
+          error?: { code?: number; message?: string };
+        };
+        if (parsed.error) {
+          throw new Error(
+            `MCP JSON-RPC error (${String(parsed.error.code ?? -1)}): ${parsed.error.message ?? "unknown"}`,
+          );
+        }
+        return parsed.result;
+      };
+
+      const notify = async (
+        method: string,
+        params?: Record<string, unknown>,
+      ): Promise<void> => {
+        const raw = TEXT_ENCODER.encode(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            method,
+            ...(params !== undefined ? { params } : {}),
+          }),
+        );
+        await client.session.notify({
+          sessionId,
+          payload: encodePayloadBytes(raw),
+        });
+      };
+
+      return {
+        sessionId,
+        get maxRequestBytes() {
+          return maxRequestBytes;
+        },
+        get maxResponseBytes() {
+          return maxResponseBytes;
+        },
+        request,
+        notify,
+        async initialize() {
+          const result = await request("initialize", {
+            protocolVersion: "2025-06-18",
+            capabilities: {
+              extensions: {
+                "io.modelcontextprotocol/ui": {
+                  mimeTypes: ["text/html;profile=mcp-app"],
+                },
+              },
+            },
+            clientInfo: { name: "ipab-apps-kernel-e2e", version: "1.0.0" },
+          });
+          await notify("notifications/initialized");
+          return result;
+        },
+        async listTools() {
+          const res = (await request("tools/list", {})) as {
+            tools: Array<{ name: string; description?: string }>;
+          };
+          return res.tools;
+        },
+        async callTool(name, args = {}) {
+          return (await request("tools/call", {
+            name,
+            arguments: args,
+          })) as McpToolCallResult;
+        },
+        async listResources() {
+          const res = (await request("resources/list", {})) as {
+            resources: Array<{ uri: string; mimeType?: string }>;
+          };
+          return res.resources;
+        },
+        async readResource(uri) {
+          return (await request("resources/read", {
+            uri,
+          })) as McpResourceReadResult;
+        },
+        async stop() {
+          startedSessions.delete(sessionId);
+          await client.session.stop({ sessionId });
+        },
+      };
+    };
+
     return {
       root,
+      stateDir,
       client,
+      info,
+      trustRoot,
+      publicJwk: coldRoot.publicJwk,
+      uploadCar,
+      approveApp,
+      startMcpSession,
       close,
-      async command(args: string[]): Promise<unknown> {
-        const result = await promisify(execFile)(
-          process.execPath,
-          [cli, "--state-dir", stateDir, ...args, "--json"],
-          { env, timeout: 30_000 },
-        );
-        return JSON.parse(result.stdout) as unknown;
-      },
     };
   } catch (error) {
     try {
@@ -176,7 +429,7 @@ export async function mcpFixture(cli: string) {
     } catch (cleanupError) {
       throw new AggregateError(
         [error, cleanupError],
-        "Test Daemon setup and cleanup failed",
+        "Kernel test fixture setup and cleanup failed",
         { cause: cleanupError },
       );
     }

@@ -22,12 +22,14 @@ pnpm install
 pnpm check
 ```
 
-The core dependency baseline is `@ipab/*@0.1.1` for `app-protocol`, `bundle`,
-`bundle-builder`, `cli`, and `ipfs-store`; SDK packages remain at `0.1.0`, with
-`@ipab/viewer-sdk@0.2.1`. Versions are pinned in `pnpm-workspace.yaml`. Viewer
-SDK queries capture a model snapshot in FIFO order, then execute outside the
-write queue so slow queries do not block Agent-driven edits, saving, or closing.
-Query handlers performing asynchronous I/O must forward `ctx.signal` to it.
+The core dependency baseline targets `ipab-kernel` (ABI 1.0.0) and the
+corresponding SDK releases: `@ipab/kernel@0.3.0`, `@ipab/kernel-client@0.3.0`,
+`@ipab/bundle@0.2.0`, `@ipab/bundle-builder@0.2.0`, `@ipab/app-sdk@0.2.0-rc.0`,
+`@ipab/mcp-apps-sdk@0.2.0-rc.0`, and `@ipab/viewer-sdk@0.3.0-rc.0`. Versions are
+pinned in `pnpm-workspace.yaml`. Viewer SDK queries capture a model snapshot in
+FIFO order, then execute outside the write queue so slow queries do not block
+Agent-driven edits, saving, or closing. Query handlers performing asynchronous
+I/O must forward `ctx.signal` to it.
 
 ## Releases
 

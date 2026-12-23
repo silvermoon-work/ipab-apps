@@ -1,4 +1,4 @@
-import { parseData, safePath } from "@ipab/bundle/data";
+import { parseData, safePath } from "@ipab/bundle";
 import { readViewerFile, type ViewerBundleReader } from "@ipab/viewer-sdk";
 import {
   descriptorSchema,
@@ -10,19 +10,6 @@ import {
   type WebAppAsset,
   type WebAppModel,
 } from "../shared/model.js";
-import {
-  encodeStaticAssetUrl,
-  tryMountStaticAssets,
-  type StaticChannelHostLike,
-} from "./static-content.js";
-
-function isInlineCodeMime(mimeType: string): boolean {
-  return (
-    mimeType.startsWith("text/html") ||
-    mimeType.startsWith("text/javascript") ||
-    mimeType.startsWith("text/css")
-  );
-}
 
 function isTextMime(mimeType: string): boolean {
   return (
@@ -45,7 +32,6 @@ export async function loadWebApp(
   bundle: ViewerBundleReader,
   options: {
     readonly signal?: AbortSignal;
-    readonly staticHost?: StaticChannelHostLike | null;
   } = {},
 ): Promise<WebAppModel> {
   const signal = options.signal;
@@ -86,13 +72,6 @@ export async function loadWebApp(
     throw new Error(`Web App exceeds ${String(MAX_FILES)} static files.`);
   }
 
-  const staticMount = await tryMountStaticAssets(bundle.cid, {
-    ...(options.staticHost !== undefined
-      ? { context: options.staticHost }
-      : {}),
-    ...(signal ? { signal } : {}),
-  });
-
   const assets: WebAppAsset[] = [];
   let totalBytes = 0;
 
@@ -100,17 +79,6 @@ export async function loadWebApp(
     signal?.throwIfAborted();
     safePath(path);
     const mimeType = mimeTypeForPath(path)!;
-
-    if (staticMount !== null && !isInlineCodeMime(mimeType)) {
-      assets.push({
-        path,
-        mimeType,
-        encoding: "url",
-        content: encodeStaticAssetUrl(staticMount.baseUrl, path),
-        sizeBytes: 0,
-      });
-      continue;
-    }
 
     const rawBytes = await readViewerFile(
       await bundle.readFile(path, readOptions),

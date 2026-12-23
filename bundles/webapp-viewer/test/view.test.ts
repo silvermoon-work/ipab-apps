@@ -63,13 +63,10 @@ function createRuntime() {
     model: SAMPLE_MODEL,
     meta: {
       revision: 0,
-      confirmedCid: CID,
-      dirty: false,
+      bundleCid: CID,
       readOnly: true,
       status: "open",
       bundle: { cid: CID, typeCid: CID },
-      target: null,
-      pendingDraft: null,
     },
   };
   const listeners = new Set<(next: ViewerSessionState<WebAppModel>) => void>();
@@ -214,7 +211,7 @@ describe("Web App view", { tags: ["mock"] }, () => {
       for (const listener of hostListeners) listener({ theme: "" });
       expect(shell.dataset.theme).toBe("light");
       expect(root.querySelector('[role="status"]')?.textContent).toBe(
-        `Revision 0 · Clean · Confirmed ${CID}`,
+        `Revision 0 · Read-only · ${CID}`,
       );
 
       // Opening the picker activates select-mode inside the isolated iframe.
@@ -256,12 +253,27 @@ describe("Web App view", { tags: ["mock"] }, () => {
                 htmlExcerpt: '<button id="increment">Add one</button>',
                 rect: { x: 12, y: 80, width: 110, height: 36 },
               },
+              {
+                // Empty selector is ignored
+                selector: "   ",
+              },
+              {
+                // Text selection without explicit locator/pagePath/rect and long text > 36 chars
+                kind: "text",
+                selector: "p.summary",
+                text: "A very long paragraph selection that clearly exceeds thirty-six characters in total",
+              },
+              {
+                // Element selection without text or tag, falling back to selector and htmlExcerpt
+                selector: "div.empty",
+                htmlExcerpt: '<div class="empty"></div>',
+              },
             ],
           },
         }),
       );
       expect(selection.getSnapshot().items.map(({ ref }) => ref)).toEqual([
-        1, 2,
+        1, 2, 3, 4,
       ]);
       expect(JSON.stringify(scheduleModelContext.mock.calls)).toContain("[1]");
       expect(JSON.stringify(scheduleModelContext.mock.calls)).toContain(
@@ -284,11 +296,11 @@ describe("Web App view", { tags: ["mock"] }, () => {
       frame.srcdoc = "<p>Live page state</p>";
       emit({
         ...runtime.current,
-        meta: { ...runtime.current.meta, revision: 2, dirty: true },
+        meta: { ...runtime.current.meta, revision: 2 },
       });
       expect(frame.srcdoc).toBe("<p>Live page state</p>");
       expect(root.querySelector('[role="status"]')?.textContent).toContain(
-        "Revision 2 · Dirty",
+        "Revision 2 · Read-only",
       );
 
       postMessage.mockClear();
@@ -304,6 +316,11 @@ describe("Web App view", { tags: ["mock"] }, () => {
                 ref: 2,
                 label: "Add one button",
               },
+              {
+                locator: "h1@text:1",
+                ref: 3,
+                label: "Inline heading",
+              },
             ],
             panelOpen: true,
             picking: true,
@@ -314,7 +331,10 @@ describe("Web App view", { tags: ["mock"] }, () => {
       expect(selection.getSnapshot()).toMatchObject({
         expanded: true,
         picking: true,
-        items: [{ ref: 2, locator: "web/index.html#button#increment" }],
+        items: [
+          { ref: 2, locator: "web/index.html#button#increment" },
+          { ref: 3, locator: "h1@text:1" },
+        ],
       });
       expect(postMessage).toHaveBeenCalledWith(
         {
@@ -325,6 +345,12 @@ describe("Web App view", { tags: ["mock"] }, () => {
               locator: "web/index.html#button#increment",
               selector: "button#increment",
               label: "Add one button",
+            },
+            {
+              ref: 3,
+              locator: "h1@text:1",
+              selector: "h1",
+              label: "Inline heading",
             },
           ],
         },
@@ -402,13 +428,12 @@ describe("Web App view", { tags: ["mock"] }, () => {
         model: { ...SAMPLE_MODEL, bundleCid: "next-bundle" },
         meta: {
           ...runtime.current.meta,
-          confirmedCid: "next-bundle",
-          dirty: false,
+          bundleCid: "next-bundle",
           bundle: { cid: "next-bundle", typeCid: CID },
         },
       });
       expect(root.querySelector('[role="status"]')?.textContent).toContain(
-        "Clean · Confirmed next-bundle",
+        "Read-only · next-bundle",
       );
       expect(frame.srcdoc).toContain("<h1>Home</h1>");
       await Promise.resolve();

@@ -362,8 +362,8 @@ export const mountWebAppView: ViewerViewMount<WebAppModel, HTMLElement> = (
         mounted.navigateTo(parsedViewState.data.currentPage);
       }
     }
-    const { revision, dirty, confirmedCid } = state.meta;
-    status.textContent = `Revision ${String(revision)} · ${dirty ? "Dirty" : "Clean"} · Confirmed ${confirmedCid}`;
+    const { revision, bundleCid } = state.meta;
+    status.textContent = `Revision ${String(revision)} · Read-only · ${bundleCid}`;
   };
   applyState(runtime.current);
   const unsubState = runtime.subscribe((next) => {

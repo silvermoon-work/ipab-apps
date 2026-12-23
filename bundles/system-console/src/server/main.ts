@@ -1,13 +1,4 @@
-import { getAppContext } from "@ipab/app-sdk";
-import { startSystemConsole } from "./app.js";
-import type { SystemConsoleHostContext } from "./host.js";
+import { runKernelApp } from "@ipab/app-sdk";
+import { createSystemConsoleKernelApp } from "./app.js";
 
-void (async () => {
-  const context = getAppContext({
-    minAbiVersion: 1,
-  }) as SystemConsoleHostContext;
-  await startSystemConsole(context);
-})().catch((cause: unknown) => {
-  console.error(cause);
-  process.exitCode = 1;
-});
+await runKernelApp(createSystemConsoleKernelApp());

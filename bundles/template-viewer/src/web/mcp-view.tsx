@@ -161,13 +161,13 @@ export function McpTemplateApp({ runtime }: McpTemplateAppProps) {
           <dd>{meta.revision}</dd>
         </div>
         <div>
-          <dt>Dirty</dt>
-          <dd>{meta.dirty ? "Yes" : "No"}</dd>
+          <dt>Mode</dt>
+          <dd>Read-only</dd>
         </div>
         <div>
-          <dt>Confirmed CID</dt>
+          <dt>Bundle CID</dt>
           <dd>
-            <code>{meta.confirmedCid}</code>
+            <code>{meta.bundle.cid}</code>
           </dd>
         </div>
       </dl>

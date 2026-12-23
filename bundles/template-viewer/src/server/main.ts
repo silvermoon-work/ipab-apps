@@ -1,9 +1,7 @@
-import { runViewer } from "@ipab/viewer-sdk";
-import { templateViewer } from "./app.js";
+import { runKernelApp } from "@ipab/app-sdk";
+import { createTemplateViewerKernelApp } from "./app.js";
 
-void runViewer({
-  viewer: templateViewer,
-}).catch((error: unknown) => {
+void runKernelApp(createTemplateViewerKernelApp()).catch((error: unknown) => {
   console.error(error);
   process.exitCode = 1;
 });
