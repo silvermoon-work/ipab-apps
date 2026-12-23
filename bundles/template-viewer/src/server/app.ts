@@ -100,7 +100,19 @@ const templateFileChunkInputSchema = z
   })
   .strict();
 
-export const templateViewStateSchema = z
+export const MAX_KERNEL_PAYLOAD_BYTES = 65_536;
+const KERNEL_RESPONSE_SAFETY_MARGIN_BYTES = 1_024;
+const MAX_SAFE_RESPONSE_BYTES =
+  MAX_KERNEL_PAYLOAD_BYTES - KERNEL_RESPONSE_SAFETY_MARGIN_BYTES;
+
+interface LoadedTemplateValidationContext {
+  readonly model: TemplateBundleViewData;
+  readonly bundleCid: string;
+  readonly typeCid: string;
+  readonly validPaths: ReadonlySet<string>;
+}
+
+const baseTemplateViewStateSchema = z
   .object({
     inputs: z.record(z.string(), z.string()),
     selectedPath: z.string(),
@@ -110,14 +122,125 @@ export const templateViewStateSchema = z
   })
   .strict();
 
+type ValidatedTemplateViewState = z.infer<typeof baseTemplateViewStateSchema>;
+
+function measureJsonRpcToolResultBytes(
+  payload: Record<string, unknown>,
+  includeIsError: boolean,
+): number {
+  const response = {
+    jsonrpc: "2.0",
+    id: "00000000-0000-0000-0000-000000000000",
+    result: {
+      ...(includeIsError ? { isError: false } : {}),
+      content: [{ type: "text", text: JSON.stringify(payload) }],
+      structuredContent: payload,
+    },
+  };
+  return Buffer.byteLength(JSON.stringify(response), "utf8");
+}
+
+function validateTemplateViewState(
+  state: ValidatedTemplateViewState,
+  ctx: z.RefinementCtx,
+  loaded: LoadedTemplateValidationContext | undefined,
+): void {
+  if (loaded !== undefined) {
+    const validSelectedPath =
+      loaded.validPaths.size === 0
+        ? state.selectedPath === ""
+        : loaded.validPaths.has(state.selectedPath);
+    if (!validSelectedPath) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["selectedPath"],
+        message: `Unknown template file path "${state.selectedPath}"`,
+      });
+      return;
+    }
+  }
+
+  const bundleCid =
+    loaded?.bundleCid ??
+    "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi";
+  const viewStatePayload: Record<string, unknown> = {
+    viewState: state,
+    viewStateSeq: 9_999_999,
+    revision: 9_999_999,
+    bundleCid,
+  };
+  const viewStateResponseBytes = measureJsonRpcToolResultBytes(
+    viewStatePayload,
+    true,
+  );
+  if (viewStateResponseBytes > MAX_SAFE_RESPONSE_BYTES) {
+    ctx.addIssue({
+      code: "custom",
+      message: `Serialized view state response (${String(viewStateResponseBytes)} bytes) exceeds safe kernel payload budget (${String(MAX_SAFE_RESPONSE_BYTES)} bytes)`,
+    });
+    return;
+  }
+
+  if (loaded !== undefined) {
+    const sessionStatePayload: Record<string, unknown> = {
+      model: loaded.model,
+      meta: {
+        revision: 9_999_999,
+        bundleCid: loaded.bundleCid,
+        bundle: {
+          cid: loaded.bundleCid,
+          typeCid: loaded.typeCid,
+          title: loaded.model.title,
+          description: loaded.model.description,
+        },
+        sessionId: "00000000-0000-0000-0000-000000000000",
+        readOnly: true,
+        status: "open",
+        citations: null,
+        citationsSeq: 9_999_999,
+        viewState: state,
+        viewStateSeq: 9_999_999,
+      },
+    };
+    const sessionStateResponseBytes = measureJsonRpcToolResultBytes(
+      sessionStatePayload,
+      false,
+    );
+    if (sessionStateResponseBytes > MAX_SAFE_RESPONSE_BYTES) {
+      ctx.addIssue({
+        code: "custom",
+        message: `Serialized session_state response (${String(sessionStateResponseBytes)} bytes) exceeds safe kernel payload budget (${String(MAX_SAFE_RESPONSE_BYTES)} bytes)`,
+      });
+    }
+  }
+}
+
+export function createTemplateViewStateSchema(
+  getContext?: () => LoadedTemplateValidationContext | undefined,
+) {
+  return baseTemplateViewStateSchema.superRefine((state, ctx) => {
+    validateTemplateViewState(state, ctx, getContext?.());
+  });
+}
+
+export const templateViewStateSchema = createTemplateViewStateSchema();
+
 export function createTemplateCodec(
   contentStore?: TemplateContentStore,
+  onLoaded?: (context: LoadedTemplateValidationContext) => void,
 ): ViewerCodec<TemplateBundleViewData> {
   return {
     type: templateBundleType,
     async load(bundle, ctx) {
       const model = await loadTemplateBundle(bundle, ctx);
-      return contentStore ? contentStore.indexModel(model) : model;
+      const indexed = contentStore ? contentStore.indexModel(model) : model;
+      onLoaded?.({
+        model: indexed,
+        bundleCid: bundle.cid,
+        typeCid: bundle.typeCid,
+        validPaths: new Set(indexed.files.map((file) => file.outputPath)),
+      });
+      return indexed;
     },
   };
 }
@@ -232,11 +355,16 @@ export function createTemplateViewer(
   readAsset?: UiAssetReader,
   contentStore: TemplateContentStore = new TemplateContentStore(),
 ): ViewerDefinition<TemplateBundleViewData> {
+  let loadedContext: LoadedTemplateValidationContext | undefined;
   return defineViewer<TemplateBundleViewData>({
     name: "ipab-template-viewer",
     version: "0.0.0",
     model: templateViewDataModel,
-    codecs: [createTemplateCodec(contentStore)],
+    codecs: [
+      createTemplateCodec(contentStore, (context) => {
+        loadedContext = context;
+      }),
+    ],
     queries: {
       show_template: showTemplateQuery,
       read_template: readTemplateQuery,
@@ -255,7 +383,7 @@ export function createTemplateViewer(
       },
     ],
     viewState: {
-      schema: templateViewStateSchema,
+      schema: createTemplateViewStateSchema(() => loadedContext),
       initial: (model: Readonly<TemplateBundleViewData>) =>
         initialTemplateViewState(model),
       description:

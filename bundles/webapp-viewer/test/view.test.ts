@@ -10,6 +10,7 @@ import {
 import type * as ViewerSdk from "@ipab/viewer-sdk/view";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WebAppModel } from "../src/shared/model.js";
+import { encodeBytesToBase64, sha256Hex } from "../src/shared/chunking.js";
 import { bootWebApp, mountWebApp, mountWebAppView } from "../src/web/view.js";
 import { CID } from "./fixtures.js";
 
@@ -445,6 +446,344 @@ describe("Web App view", { tags: ["mock"] }, () => {
     expect(hostListeners.size).toBe(0);
     expect(document.querySelector("[data-ipab-selection-host]")).toBeNull();
     expect(root.childElementCount).toBe(0);
+  });
+
+  it("defers srcdoc until delayed chunk hydration completes and renders once", async () => {
+    const jsSource = `window.__runs=(window.__runs||0)+1;${"//x".repeat(4000)}`;
+    const jsonSource = JSON.stringify({ items: "v".repeat(12000) });
+    const jsBytes = new TextEncoder().encode(jsSource);
+    const jsonBytes = new TextEncoder().encode(jsonSource);
+    const jsPart0 = jsBytes.subarray(0, Math.ceil(jsBytes.byteLength / 2));
+    const jsPart1 = jsBytes.subarray(Math.ceil(jsBytes.byteLength / 2));
+
+    const chunkedModel: WebAppModel = {
+      bundleCid: CID,
+      descriptor: {
+        version: 1,
+        title: "Chunked App",
+        entry: "web/index.html",
+      },
+      assets: [
+        {
+          path: "web/index.html",
+          mimeType: "text/html; charset=utf-8",
+          encoding: "utf8",
+          content:
+            '<!doctype html><html><body><script src="app.js"></script><script>fetch("data.json")</script></body></html>',
+          sizeBytes: 109,
+        },
+        {
+          path: "web/app.js",
+          mimeType: "text/javascript; charset=utf-8",
+          encoding: "utf8",
+          content: "",
+          sizeBytes: jsBytes.byteLength,
+          chunked: true,
+          chunkCount: 2,
+          contentSha256: sha256Hex(jsBytes),
+        },
+        {
+          path: "web/data.json",
+          mimeType: "application/json; charset=utf-8",
+          encoding: "utf8",
+          content: "",
+          sizeBytes: jsonBytes.byteLength,
+          chunked: true,
+          chunkCount: 1,
+          contentSha256: sha256Hex(jsonBytes),
+        },
+      ],
+      totalBytes: 109 + jsBytes.byteLength + jsonBytes.byteLength,
+    };
+
+    const pending: Array<{
+      readonly path: string;
+      readonly part: number;
+      resolve: (value: {
+        content: [];
+        structuredContent: Record<string, unknown>;
+      }) => void;
+    }> = [];
+    const query = vi.fn((name: string, input?: unknown) => {
+      expect(name).toBe("read_asset_chunk");
+      const { path, part } = input as { path: string; part: number };
+      return new Promise<{
+        content: [];
+        structuredContent: Record<string, unknown>;
+      }>((resolve) => {
+        pending.push({ path, part, resolve });
+      });
+    });
+
+    const runtime: ViewerRuntime<WebAppModel> = {
+      current: {
+        model: chunkedModel,
+        meta: {
+          revision: 1,
+          bundleCid: CID,
+          bundle: { cid: CID, typeCid: CID },
+          readOnly: true,
+          status: "open",
+          citations: null,
+          viewState: { currentPage: "web/index.html" },
+          viewStateSeq: 0,
+        },
+      },
+      hostContext: {},
+      scheduleModelContext: vi.fn(() => Promise.resolve()),
+      subscribe: () => () => {},
+      subscribeHostContext: () => () => {},
+      sendMessage: vi.fn(() => Promise.resolve()),
+      createEmbeddedSessionHostBridge() {
+        throw new Error("Not used by this view");
+      },
+      query,
+      setViewState: vi.fn(() => Promise.resolve(runtime.current)),
+      close: vi.fn(() => Promise.resolve()),
+    };
+
+    const root = document.createElement("main");
+    const unmount = mountWebAppView(root, runtime);
+    try {
+      const frame = root.querySelector<HTMLIFrameElement>("iframe")!;
+      const reload = root.querySelector<HTMLButtonElement>("header button")!;
+      const status = root.querySelector<HTMLElement>('[role="status"]')!;
+
+      // Before chunks resolve: loading state only, srcdoc never written, reload disabled.
+      expect(frame.hasAttribute("srcdoc")).toBe(false);
+      expect(frame.srcdoc).toBe("");
+      expect(reload.disabled).toBe(true);
+      expect(status.textContent).toContain("Loading Web App assets");
+
+      // Spy on srcdoc setter to verify it is written exactly once after hydration.
+      const srcdocWrites: string[] = [];
+      const protoDesc = Object.getOwnPropertyDescriptor(
+        HTMLIFrameElement.prototype,
+        "srcdoc",
+      )!;
+      Object.defineProperty(frame, "srcdoc", {
+        configurable: true,
+        get: () => protoDesc.get!.call(frame) as string,
+        set: (value: string) => {
+          srcdocWrites.push(value);
+          protoDesc.set!.call(frame, value);
+        },
+      });
+
+      reload.click();
+      expect(srcdocWrites).toHaveLength(0);
+      expect(frame.hasAttribute("srcdoc")).toBe(false);
+
+      // Resolve chunks step-by-step across microtasks.
+      expect(pending).toHaveLength(1);
+      expect(pending[0]).toMatchObject({ path: "web/app.js", part: 0 });
+      pending.shift()!.resolve({
+        content: [],
+        structuredContent: {
+          bundleCid: CID,
+          path: "web/app.js",
+          part: 0,
+          count: 2,
+          totalBytes: jsBytes.byteLength,
+          sha256: sha256Hex(jsBytes),
+          dataBase64: encodeBytesToBase64(jsPart0),
+        },
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(srcdocWrites).toHaveLength(0);
+
+      expect(pending).toHaveLength(1);
+      expect(pending[0]).toMatchObject({ path: "web/app.js", part: 1 });
+      pending.shift()!.resolve({
+        content: [],
+        structuredContent: {
+          bundleCid: CID,
+          path: "web/app.js",
+          part: 1,
+          count: 2,
+          totalBytes: jsBytes.byteLength,
+          sha256: sha256Hex(jsBytes),
+          dataBase64: encodeBytesToBase64(jsPart1),
+        },
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      expect(srcdocWrites).toHaveLength(0);
+
+      expect(pending).toHaveLength(1);
+      expect(pending[0]).toMatchObject({ path: "web/data.json", part: 0 });
+      pending.shift()!.resolve({
+        content: [],
+        structuredContent: {
+          bundleCid: CID,
+          path: "web/data.json",
+          part: 0,
+          count: 1,
+          totalBytes: jsonBytes.byteLength,
+          sha256: sha256Hex(jsonBytes),
+          dataBase64: encodeBytesToBase64(jsonBytes),
+        },
+      });
+      await new Promise((r) => setTimeout(r, 0));
+
+      expect(srcdocWrites).toHaveLength(1);
+      expect(srcdocWrites[0]).toContain("window.__runs=(window.__runs||0)+1;");
+      expect(srcdocWrites[0]).toContain("data.json");
+      expect(reload.disabled).toBe(false);
+      expect(status.textContent).toContain(`Revision 1 · Read-only · ${CID}`);
+    } finally {
+      if (typeof unmount === "function") unmount();
+    }
+  });
+
+  it("never writes srcdoc when chunk hydration fails or fails digest verification", async () => {
+    const jsBytes = new TextEncoder().encode("window.__shouldNotRun = true;");
+    const chunkedModel: WebAppModel = {
+      bundleCid: CID,
+      descriptor: {
+        version: 1,
+        title: "Broken Chunked App",
+        entry: "web/index.html",
+      },
+      assets: [
+        {
+          path: "web/index.html",
+          mimeType: "text/html; charset=utf-8",
+          encoding: "utf8",
+          content:
+            '<!doctype html><html><body><script src="app.js"></script></body></html>',
+          sizeBytes: 71,
+        },
+        {
+          path: "web/app.js",
+          mimeType: "text/javascript; charset=utf-8",
+          encoding: "utf8",
+          content: "",
+          sizeBytes: jsBytes.byteLength,
+          chunked: true,
+          chunkCount: 1,
+          contentSha256: sha256Hex(jsBytes),
+        },
+      ],
+      totalBytes: 71 + jsBytes.byteLength,
+    };
+
+    const makeRuntime = (
+      query: ViewerRuntime<WebAppModel>["query"],
+    ): ViewerRuntime<WebAppModel> => ({
+      current: {
+        model: chunkedModel,
+        meta: {
+          revision: 1,
+          bundleCid: CID,
+          bundle: { cid: CID, typeCid: CID },
+          readOnly: true,
+          status: "open",
+          citations: null,
+          viewState: { currentPage: "web/index.html" },
+          viewStateSeq: 0,
+        },
+      },
+      hostContext: {},
+      scheduleModelContext: vi.fn(() => Promise.resolve()),
+      subscribe: () => () => {},
+      subscribeHostContext: () => () => {},
+      sendMessage: vi.fn(() => Promise.resolve()),
+      createEmbeddedSessionHostBridge() {
+        throw new Error("Not used by this view");
+      },
+      query,
+      setViewState: vi.fn(() => Promise.resolve(makeRuntime(query).current)),
+      close: vi.fn(() => Promise.resolve()),
+    });
+
+    // Case 1: chunk fetch error
+    const root1 = document.createElement("main");
+    const unmount1 = mountWebAppView(
+      root1,
+      makeRuntime(
+        vi.fn(() => Promise.reject(new Error("chunk transport timeout"))),
+      ),
+    );
+    try {
+      await new Promise((r) => setTimeout(r, 0));
+      const frame = root1.querySelector<HTMLIFrameElement>("iframe")!;
+      const reload = root1.querySelector<HTMLButtonElement>("header button")!;
+      const status = root1.querySelector<HTMLElement>('[role="status"]')!;
+      expect(frame.hasAttribute("srcdoc")).toBe(false);
+      expect(frame.srcdoc).toBe("");
+      expect(reload.disabled).toBe(true);
+      expect(status.textContent).toContain("Failed to load Web App assets");
+      expect(status.textContent).toContain("chunk transport timeout");
+      reload.click();
+      expect(frame.hasAttribute("srcdoc")).toBe(false);
+    } finally {
+      if (typeof unmount1 === "function") unmount1();
+    }
+
+    // Case 2: SHA-256 digest mismatch
+    const tampered = new TextEncoder().encode("window.__shouldNotRun = 1234;");
+    const root2 = document.createElement("main");
+    const unmount2 = mountWebAppView(
+      root2,
+      makeRuntime(
+        vi.fn(() =>
+          Promise.resolve({
+            content: [],
+            structuredContent: {
+              bundleCid: CID,
+              path: "web/app.js",
+              part: 0,
+              count: 1,
+              totalBytes: jsBytes.byteLength,
+              sha256: sha256Hex(jsBytes),
+              dataBase64: encodeBytesToBase64(tampered),
+            },
+          }),
+        ),
+      ),
+    );
+    try {
+      await new Promise((r) => setTimeout(r, 0));
+      const frame = root2.querySelector<HTMLIFrameElement>("iframe")!;
+      const reload = root2.querySelector<HTMLButtonElement>("header button")!;
+      const status = root2.querySelector<HTMLElement>('[role="status"]')!;
+      expect(frame.hasAttribute("srcdoc")).toBe(false);
+      expect(frame.srcdoc).toBe("");
+      expect(reload.disabled).toBe(true);
+      expect(status.textContent).toContain("Failed to load Web App assets");
+      expect(status.textContent).toContain("SHA-256 mismatch");
+    } finally {
+      if (typeof unmount2 === "function") unmount2();
+    }
+
+    // Case 3: MCP tool error result (isError: true)
+    const root3 = document.createElement("main");
+    const unmount3 = mountWebAppView(
+      root3,
+      makeRuntime(
+        vi.fn(() =>
+          Promise.resolve({
+            isError: true,
+            content: [
+              { type: "text" as const, text: "chunk store unavailable" },
+            ],
+          }),
+        ),
+      ),
+    );
+    try {
+      await new Promise((r) => setTimeout(r, 0));
+      const frame = root3.querySelector<HTMLIFrameElement>("iframe")!;
+      const reload = root3.querySelector<HTMLButtonElement>("header button")!;
+      const status = root3.querySelector<HTMLElement>('[role="status"]')!;
+      expect(frame.hasAttribute("srcdoc")).toBe(false);
+      expect(frame.srcdoc).toBe("");
+      expect(reload.disabled).toBe(true);
+      expect(status.textContent).toContain("Failed to load Web App assets");
+      expect(status.textContent).toContain("chunk store unavailable");
+    } finally {
+      if (typeof unmount3 === "function") unmount3();
+    }
   });
 
   it("boots the SDK viewer with appInfo, container, mount and host options", async () => {

@@ -166,10 +166,11 @@ describe(
             "--app-cid",
             appCid,
           ]);
-          const targetToKill = await fixture.startMcpSession(appCid, [
-            "--app-cid",
+          const targetToKill = await fixture.startMcpSession(
             appCid,
-          ]);
+            ["--app-cid", appCid],
+            { expectExit: "killed" },
+          );
           try {
             await targetToStop.initialize();
             await targetToKill.initialize();
@@ -187,32 +188,12 @@ describe(
             });
             expect(killRes.isError).toBeFalsy();
 
-            const waitExited = async (targetId: string) => {
-              const deadline = Date.now() + 10_000;
-              for (;;) {
-                const res = await session.callTool("session_query", {
-                  action: "inspect",
-                  sessionId: targetId,
-                });
-                expect(res.isError).toBeFalsy();
-                const stateKind = (
-                  res.structuredContent as {
-                    readonly process: {
-                      readonly state: { readonly kind: string };
-                    };
-                  }
-                ).process.state.kind;
-                if (stateKind === "exited") return;
-                if (Date.now() >= deadline) {
-                  throw new Error(
-                    `Target session ${targetId} did not exit (state=${stateKind})`,
-                  );
-                }
-                await new Promise((r) => setTimeout(r, 50));
-              }
-            };
-            await waitExited(targetToStop.sessionId);
-            await waitExited(targetToKill.sessionId);
+            await fixture.waitForSessionExit(targetToStop.sessionId, {
+              expect: "normal",
+            });
+            await fixture.waitForSessionExit(targetToKill.sessionId, {
+              expect: "killed",
+            });
 
             // Verify console_events reflects live session invalidation refresh
             const eventsDeadline = Date.now() + 5_000;
@@ -249,7 +230,6 @@ describe(
             );
           } finally {
             await targetToStop.stop().catch(() => {});
-            await targetToKill.stop().catch(() => {});
           }
 
           const trustInspect = await session.callTool("trust_overview", {

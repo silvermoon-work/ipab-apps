@@ -229,6 +229,12 @@ export function mountWebApp(
     title.textContent = model.descriptor.title;
     page.textContent = pagePath;
     frame.title = model.descriptor.title;
+    if (hasChunkedWebAppAssets(model)) {
+      reload.disabled = true;
+      frame.removeAttribute("srcdoc");
+      return;
+    }
+    reload.disabled = false;
     frame.srcdoc = buildWebAppSrcdoc(model, pagePath);
     options.onRender?.();
   };
@@ -388,11 +394,26 @@ export const mountWebAppView: ViewerViewMount<WebAppModel, HTMLElement> = (
       commitResolvedModel(state, cached);
       return;
     }
+    if (
+      lastBundleCid !== undefined &&
+      lastBundleCid !== state.model.bundleCid
+    ) {
+      mounted.update(state.model);
+    }
     const seq = ++hydrationSeq;
     status.textContent = `Loading Web App assets… · ${state.meta.bundleCid}`;
-    void hydrateWebAppModel(state.model, (path, part) =>
-      runtime.query("read_asset_chunk", { path, part }),
-    ).then(
+    void hydrateWebAppModel(state.model, async (path, part) => {
+      const result = await runtime.query("read_asset_chunk", { path, part });
+      if (result.isError) {
+        const text = result.content.find((item) => item.type === "text")?.text;
+        throw new Error(
+          typeof text === "string" && text.length > 0
+            ? text
+            : `read_asset_chunk failed for "${path}" part ${String(part)}`,
+        );
+      }
+      return result.structuredContent;
+    }).then(
       (hydrated) => {
         if (disposed || seq !== hydrationSeq) return;
         hydratedModels.set(hydrated.bundleCid, hydrated);

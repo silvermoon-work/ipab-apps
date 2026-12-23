@@ -263,7 +263,10 @@ describe(
       const query = vi.fn((name: string, input: unknown) => {
         expect(name).toBe("read_asset_chunk");
         const { path, part } = input as { path: string; part: number };
-        return Promise.resolve(store.readChunk("bafy-view", path, part));
+        return Promise.resolve({
+          content: [],
+          structuredContent: store.readChunk("bafy-view", path, part),
+        });
       });
 
       const dispose = mountWebAppView(container, {

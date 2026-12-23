@@ -139,9 +139,18 @@ export function McpTemplateApp({ runtime }: McpTemplateAppProps) {
     let cancelled = false;
     setData(null);
     setError("");
-    void hydrateTemplateModel(rawModel, (path, part) =>
-      runtime.query("read_template_chunk", { path, part }),
-    ).then(
+    void hydrateTemplateModel(rawModel, async (path, part) => {
+      const result = await runtime.query("read_template_chunk", { path, part });
+      if (result.isError) {
+        const text = result.content.find((item) => item.type === "text")?.text;
+        throw new Error(
+          typeof text === "string" && text.length > 0
+            ? text
+            : `read_template_chunk failed for "${path}" part ${String(part)}`,
+        );
+      }
+      return result.structuredContent;
+    }).then(
       (hydrated) => {
         if (cancelled) return;
         hydrationCacheRef.current = { key: cacheKey, model: hydrated };

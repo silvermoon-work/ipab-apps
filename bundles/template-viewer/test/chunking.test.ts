@@ -415,7 +415,10 @@ describe(
       const query = vi.fn((name: string, input: unknown) => {
         expect(name).toBe("read_template_chunk");
         const { path, part } = input as { path: string; part: number };
-        return Promise.resolve(store.readChunk("bafy-tpl-ui", path, part));
+        return Promise.resolve({
+          content: [],
+          structuredContent: store.readChunk("bafy-tpl-ui", path, part),
+        });
       });
 
       let stateListener: ((next: unknown) => void) | undefined;
@@ -499,6 +502,36 @@ describe(
       });
       await act(async () => {
         errRoot.unmount();
+        await Promise.resolve();
+      });
+
+      // Error state when read_template_chunk returns an MCP tool error result (isError: true)
+      const toolErrorRuntime = {
+        ...runtime,
+        query: vi.fn(() =>
+          Promise.resolve({
+            isError: true,
+            content: [{ type: "text" as const, text: "chunk store error" }],
+          }),
+        ),
+      };
+      const toolErrContainer = document.createElement("div");
+      document.body.appendChild(toolErrContainer);
+      const toolErrRoot = createRoot(toolErrContainer);
+      await act(async () => {
+        toolErrRoot.render(
+          createElement(McpTemplateApp, {
+            runtime: toolErrorRuntime as never,
+          }),
+        );
+        await Promise.resolve();
+      });
+      await vi.waitFor(() => {
+        const alert = toolErrContainer.querySelector('[role="alert"]');
+        expect(alert?.textContent).toContain("chunk store error");
+      });
+      await act(async () => {
+        toolErrRoot.unmount();
         await Promise.resolve();
       });
     });

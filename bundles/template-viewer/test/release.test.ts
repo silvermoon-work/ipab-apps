@@ -94,6 +94,37 @@ describe(
               viewState: updatedState,
             });
 
+            // Reject non-existent selectedPath before commit
+            const invalidPathRes = await session.callTool("set_view_state", {
+              state: {
+                ...updatedState,
+                selectedPath: "does/not/exist.txt",
+              },
+            });
+            expect(invalidPathRes.isError).toBe(true);
+
+            // Reject 40 KiB ASCII input (request < 65,536 bytes, but full serialized
+            // MCP response with duplicated text + structuredContent would exceed 65,536)
+            const oversizedName = "a".repeat(40 * 1024);
+            const oversizedRes = await session.callTool("set_view_state", {
+              state: {
+                ...updatedState,
+                inputs: { ...updatedState.inputs, name: oversizedName },
+              },
+            });
+            expect(oversizedRes.isError).toBe(true);
+
+            // Verify previous viewState and viewStateSeq remain intact and readable
+            const afterRejectedViewState = await session.callTool(
+              "get_view_state",
+              {},
+            );
+            expect(afterRejectedViewState.isError).not.toBe(true);
+            expect(afterRejectedViewState.structuredContent).toMatchObject({
+              viewStateSeq: 1,
+              viewState: updatedState,
+            });
+
             // Citations directive round-trip
             const directive = {
               citations: [

@@ -6,8 +6,10 @@ import {
 import { spawnKernel } from "@ipab/kernel";
 import {
   KernelClient,
+  type Exit,
   type KernelInfo,
   type PublicJwk,
+  type Snapshot,
 } from "@ipab/kernel-client";
 import {
   createHash,
@@ -77,6 +79,106 @@ export interface McpKernelSession {
   stop(): Promise<void>;
 }
 
+export type ExpectedSessionExit = "normal" | "killed" | "any";
+
+export interface SessionLifecycleClient {
+  inspect(input: { sessionId: string }): Promise<Pick<Snapshot, "process">>;
+  stop(input: { sessionId: string }): Promise<unknown>;
+  kill(input: { sessionId: string }): Promise<unknown>;
+}
+
+export interface WaitForSessionExitOptions {
+  readonly timeoutMs?: number;
+  readonly expect?: ExpectedSessionExit;
+  readonly pollIntervalMs?: number;
+}
+
+export interface StopSessionGracefullyOptions {
+  readonly timeoutMs?: number;
+  readonly pollIntervalMs?: number;
+}
+
+export interface StartMcpSessionOptions {
+  readonly expectExit?: "normal" | "killed";
+}
+
+export const SESSION_STOP_TIMEOUT_MS = 10_000;
+
+export function formatSessionExit(exit: Exit): string {
+  switch (exit.kind) {
+    case "code":
+      return `code(${String(exit.code)})`;
+    case "signal":
+      return `signal(${String(exit.signal)})`;
+    case "killed":
+      return "killed";
+    case "unknown":
+      return "unknown";
+  }
+}
+
+export function assertNormalSessionExit(sessionId: string, exit: Exit): void {
+  if (exit.kind !== "code" || exit.code !== 0) {
+    throw new Error(
+      `Session ${sessionId} exited abnormally with ${formatSessionExit(exit)} (expected exit code 0)`,
+    );
+  }
+}
+
+export function assertKilledSessionExit(sessionId: string, exit: Exit): void {
+  if (exit.kind !== "killed" && exit.kind !== "signal") {
+    throw new Error(
+      `Session ${sessionId} exited with ${formatSessionExit(exit)} (expected killed or signal)`,
+    );
+  }
+}
+
+export async function waitForSessionExit(
+  sessionClient: Pick<SessionLifecycleClient, "inspect">,
+  sessionId: string,
+  options: WaitForSessionExitOptions = {},
+): Promise<Exit> {
+  const timeoutMs = options.timeoutMs ?? SESSION_STOP_TIMEOUT_MS;
+  const expected = options.expect ?? "normal";
+  const pollIntervalMs = options.pollIntervalMs ?? 50;
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const inspected = await sessionClient.inspect({ sessionId });
+    if (inspected.process.state.kind === "exited") {
+      const { exit } = inspected.process.state;
+      if (expected === "normal") {
+        assertNormalSessionExit(sessionId, exit);
+      } else if (expected === "killed") {
+        assertKilledSessionExit(sessionId, exit);
+      }
+      return exit;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Session ${sessionId} did not exit within ${String(timeoutMs)}ms (state=${inspected.process.state.kind})`,
+      );
+    }
+    await delay(pollIntervalMs);
+  }
+}
+
+export async function stopSessionGracefully(
+  sessionClient: Pick<SessionLifecycleClient, "inspect" | "stop">,
+  sessionId: string,
+  options: StopSessionGracefullyOptions = {},
+): Promise<Exit> {
+  const inspected = await sessionClient.inspect({ sessionId });
+  if (inspected.process.state.kind === "exited") {
+    assertNormalSessionExit(sessionId, inspected.process.state.exit);
+    return inspected.process.state.exit;
+  }
+  await sessionClient.stop({ sessionId });
+  return waitForSessionExit(sessionClient, sessionId, {
+    expect: "normal",
+    ...options,
+  });
+}
+
 export interface KernelTestFixture {
   readonly root: string;
   readonly stateDir: string;
@@ -86,7 +188,15 @@ export interface KernelTestFixture {
   readonly publicJwk: PublicJwk;
   uploadCar(carPath: string): Promise<string>;
   approveApp(appCid: string): Promise<{ initialTrusted: boolean }>;
-  startMcpSession(appCid: string, argv?: string[]): Promise<McpKernelSession>;
+  startMcpSession(
+    appCid: string,
+    argv?: string[],
+    options?: StartMcpSessionOptions,
+  ): Promise<McpKernelSession>;
+  waitForSessionExit(
+    sessionId: string,
+    options?: WaitForSessionExitOptions,
+  ): Promise<Exit>;
   close(): Promise<void>;
 }
 
@@ -158,48 +268,32 @@ export async function kernelFixture(): Promise<KernelTestFixture> {
 
   const client = new KernelClient({ stateDir });
   const startedSessions = new Set<string>();
+  const killedSessions = new Set<string>();
   let decisionCounter = 0;
 
-  const SESSION_STOP_TIMEOUT_MS = 10_000;
-
-  const waitForSessionExit = async (
+  const stopManagedSession = async (
     sessionId: string,
     timeoutMs = SESSION_STOP_TIMEOUT_MS,
   ): Promise<void> => {
-    const deadline = Date.now() + timeoutMs;
-    for (;;) {
-      const inspected = await client.session.inspect({ sessionId });
-      if (inspected.process.state.kind === "exited") {
-        return;
-      }
-      if (Date.now() >= deadline) {
-        throw new Error(
-          `Session ${sessionId} did not exit within ${String(timeoutMs)}ms (state=${inspected.process.state.kind})`,
-        );
-      }
-      await delay(50);
-    }
-  };
-
-  const stopSessionGracefully = async (
-    sessionId: string,
-    timeoutMs = SESSION_STOP_TIMEOUT_MS,
-  ): Promise<void> => {
-    const inspected = await client.session.inspect({ sessionId });
-    if (inspected.process.state.kind === "exited") {
+    try {
+      await stopSessionGracefully(client.session, sessionId, { timeoutMs });
       startedSessions.delete(sessionId);
-      return;
+    } catch (error) {
+      const current = await client.session
+        .inspect({ sessionId })
+        .catch(() => undefined);
+      if (current?.process.state.kind === "exited") {
+        startedSessions.delete(sessionId);
+      }
+      throw error;
     }
-    await client.session.stop({ sessionId });
-    await waitForSessionExit(sessionId, timeoutMs);
-    startedSessions.delete(sessionId);
   };
 
   const close = async () => {
     const errors: unknown[] = [];
     for (const sessionId of [...startedSessions]) {
       try {
-        await stopSessionGracefully(sessionId);
+        await stopManagedSession(sessionId);
       } catch (stopError) {
         errors.push(
           new Error(
@@ -208,12 +302,35 @@ export async function kernelFixture(): Promise<KernelTestFixture> {
           ),
         );
         try {
-          await client.session.kill({ sessionId });
-          await waitForSessionExit(sessionId, 5_000);
+          const current = await client.session.inspect({ sessionId });
+          if (current.process.state.kind !== "exited") {
+            await client.session.kill({ sessionId });
+            await waitForSessionExit(client.session, sessionId, {
+              timeoutMs: 5_000,
+              expect: "any",
+            });
+          }
           startedSessions.delete(sessionId);
         } catch (killError) {
           errors.push(killError);
         }
+      }
+    }
+    for (const sessionId of [...killedSessions]) {
+      try {
+        const current = await client.session.inspect({ sessionId });
+        if (current.process.state.kind === "exited") {
+          assertKilledSessionExit(sessionId, current.process.state.exit);
+        } else {
+          await client.session.kill({ sessionId });
+          await waitForSessionExit(client.session, sessionId, {
+            timeoutMs: 5_000,
+            expect: "killed",
+          });
+        }
+        killedSessions.delete(sessionId);
+      } catch (killError) {
+        errors.push(killError);
       }
     }
     try {
@@ -326,10 +443,15 @@ export async function kernelFixture(): Promise<KernelTestFixture> {
     const startMcpSession = async (
       appCid: string,
       argv: string[] = [],
+      options: StartMcpSessionOptions = {},
     ): Promise<McpKernelSession> => {
       const snapshot = await client.session.start({ appCid, argv });
       const sessionId = snapshot.process.sessionId;
-      startedSessions.add(sessionId);
+      if (options.expectExit === "killed") {
+        killedSessions.add(sessionId);
+      } else {
+        startedSessions.add(sessionId);
+      }
       let nextId = 1;
       let maxRequestBytes = 0;
       let maxResponseBytes = 0;
@@ -447,7 +569,12 @@ export async function kernelFixture(): Promise<KernelTestFixture> {
           })) as McpResourceReadResult;
         },
         async stop() {
-          await stopSessionGracefully(sessionId);
+          if (killedSessions.has(sessionId)) {
+            throw new Error(
+              `Session ${sessionId} is registered as an explicit kill target; do not call stop()`,
+            );
+          }
+          await stopManagedSession(sessionId);
         },
       };
     };
@@ -462,6 +589,8 @@ export async function kernelFixture(): Promise<KernelTestFixture> {
       uploadCar,
       approveApp,
       startMcpSession,
+      waitForSessionExit: (sessionId, options) =>
+        waitForSessionExit(client.session, sessionId, options),
       close,
     };
   } catch (error) {

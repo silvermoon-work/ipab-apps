@@ -13,6 +13,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   createTemplateViewer,
   createTemplateViewerKernelApp,
+  createTemplateViewStateSchema,
   MCP_VIEWER_ASSET_PATH,
   readUiAssetChunk,
   supportedTypes,
@@ -302,6 +303,168 @@ describe(
         await server.close();
         await session.close();
       }
+    });
+
+    it("rejects unknown selectedPath and oversized viewState before commit without advancing viewStateSeq", async () => {
+      const loader = await createMemoryLoader();
+      const viewer = createTemplateViewer();
+      const session = await createViewerSession({
+        viewer,
+        bundleCid: SAMPLE_CID,
+        loader,
+      });
+      const server = createViewerMcpServer(viewer, session, {
+        readAppAsset: () =>
+          Promise.resolve(new TextEncoder().encode("<html/>")),
+      });
+      const client = new Client({ name: "test-client", version: "1.0.0" });
+      const [clientTransport, serverTransport] =
+        InMemoryTransport.createLinkedPair();
+      await Promise.all([
+        server.connect(serverTransport),
+        client.connect(clientTransport),
+      ]);
+      try {
+        const validState = {
+          inputs: { name: "valid-app", description: "" },
+          selectedPath: "README.md",
+          viewMode: "rendered" as const,
+          shell: "posix" as const,
+          targetDir: "./out",
+        };
+        const validRes = await client.callTool({
+          name: "set_view_state",
+          arguments: { state: validState },
+        });
+        expect(validRes.isError).not.toBe(true);
+
+        const badPathRes = await client.callTool({
+          name: "set_view_state",
+          arguments: {
+            state: {
+              ...validState,
+              selectedPath: "does/not/exist.txt",
+            },
+          },
+        });
+        expect(badPathRes.isError).toBe(true);
+
+        const oversizedPayload = "a".repeat(40 * 1024);
+        const oversizedRes = await client.callTool({
+          name: "set_view_state",
+          arguments: {
+            state: {
+              ...validState,
+              inputs: { ...validState.inputs, name: oversizedPayload },
+            },
+          },
+        });
+        expect(oversizedRes.isError).toBe(true);
+
+        const afterGet = await client.callTool({
+          name: "get_view_state",
+          arguments: {},
+        });
+        expect(afterGet.isError).not.toBe(true);
+        expect(afterGet.structuredContent).toMatchObject({
+          viewStateSeq: 1,
+          viewState: validState,
+        });
+
+        const afterSession = await client.callTool({
+          name: "session_state",
+          arguments: {},
+        });
+        expect(afterSession.isError).not.toBe(true);
+        expect(afterSession.structuredContent).toMatchObject({
+          meta: {
+            viewStateSeq: 1,
+            viewState: validState,
+          },
+        });
+      } finally {
+        await client.close();
+        await server.close();
+        await session.close();
+      }
+    });
+
+    it("enforces session_state combined budget and empty-file template selectedPath rules", () => {
+      const largeModel = {
+        mode: "cid" as const,
+        sourceLabel: SAMPLE_CID,
+        cid: SAMPLE_CID,
+        title: "Large Model",
+        description: "d".repeat(10 * 1024),
+        entry: "template.yaml",
+        schemaCid: SAMPLE_CID,
+        definition: {
+          version: 1 as const,
+          root: "project" as const,
+          parameters: {},
+          render: { suffix: ".liquid" as const },
+        },
+        files: [],
+        totalBytes: 0,
+        truncatedCount: 0,
+      };
+      const schema = createTemplateViewStateSchema(() => ({
+        model: largeModel,
+        bundleCid: SAMPLE_CID,
+        typeCid: SAMPLE_CID,
+        validPaths: new Set(),
+      }));
+
+      // Empty template only allows selectedPath: ""
+      expect(
+        schema.safeParse({
+          inputs: { name: "ok" },
+          selectedPath: "",
+          viewMode: "rendered",
+          shell: "posix",
+          targetDir: "./out",
+        }).success,
+      ).toBe(true);
+      expect(
+        schema.safeParse({
+          inputs: { name: "ok" },
+          selectedPath: "README.md",
+          viewMode: "rendered",
+          shell: "posix",
+          targetDir: "./out",
+        }).success,
+      ).toBe(false);
+
+      // 15 KiB input fits get_view_state (~31 KiB) but pushes session_state (model+meta ~41 KiB + state ~30 KiB) over budget
+      const combinedOverflow = schema.safeParse({
+        inputs: { name: "x".repeat(15 * 1024) },
+        selectedPath: "",
+        viewMode: "rendered",
+        shell: "posix",
+        targetDir: "./out",
+      });
+      expect(combinedOverflow.success).toBe(false);
+
+      // Pre-load fallback still enforces the viewState serialized response budget
+      const unloadedSchema = createTemplateViewStateSchema(() => undefined);
+      expect(
+        unloadedSchema.safeParse({
+          inputs: { name: "ok" },
+          selectedPath: "README.md",
+          viewMode: "rendered",
+          shell: "posix",
+          targetDir: "./out",
+        }).success,
+      ).toBe(true);
+      expect(
+        unloadedSchema.safeParse({
+          inputs: { name: "x".repeat(40 * 1024) },
+          selectedPath: "README.md",
+          viewMode: "rendered",
+          shell: "posix",
+          targetDir: "./out",
+        }).success,
+      ).toBe(false);
     });
   },
 );
