@@ -526,18 +526,18 @@ export function ConsoleApp({
     pollIntervalMs,
   ]);
 
-  // Foreground backoff polling fallback (5s -> 60s with +-20% jitter) when L1 SSE is unavailable
-  const l1NeedsFallbackPoll =
+  // Foreground backoff polling (5s -> 60s with +-20% jitter) for L1 Host tabs.
+  // Host `/v1/events` proxies Kernel SSE only (`packages/host/src/l1-host-api.ts`),
+  // so Host-only state changes (disabled services, handoff notes without Kernel session
+  // events, gateway/watchdog/remote-member status) remain uncovered even on healthy SSE.
+  const l1HostPollActive =
     (activeTab === "services" ||
       activeTab === "activities" ||
       activeTab === "gateway") &&
-    pollIntervalMs > 0 &&
-    (!eventsState?.l1?.connected ||
-      eventsState.l1.mode === "polling" ||
-      eventsState.l1.stale);
+    pollIntervalMs > 0;
 
   useEffect(() => {
-    if (!l1NeedsFallbackPoll) return;
+    if (!l1HostPollActive) return;
     let cancelled = false;
     let attempt = 0;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -592,7 +592,7 @@ export function ConsoleApp({
         document.removeEventListener("visibilitychange", onVisibilityChange);
       }
     };
-  }, [activeTab, l1NeedsFallbackPoll]);
+  }, [activeTab, l1HostPollActive]);
 
   const switchRoot = useCallback(
     (nextRoot: string) => {
@@ -1327,6 +1327,7 @@ export function ConsoleApp({
             client={client}
             refreshToken={servicesRefresh}
             l1Events={eventsState?.l1 ?? null}
+            hostPollingActive={l1HostPollActive}
           />
         )}
 
@@ -1335,16 +1336,13 @@ export function ConsoleApp({
             client={client}
             refreshToken={activitiesRefresh}
             l1Events={eventsState?.l1 ?? null}
+            hostPollingActive={l1HostPollActive}
             enableWaitLoop={enableActivityWaitLoop}
           />
         )}
 
         {activeTab === "apps" && (
-          <L1AppsBindingsPanel
-            client={client}
-            pinnedRoot={pinnedRoot}
-            refreshToken={appsRefresh}
-          />
+          <L1AppsBindingsPanel client={client} refreshToken={appsRefresh} />
         )}
 
         {activeTab === "gateway" && (
@@ -1352,6 +1350,7 @@ export function ConsoleApp({
             client={client}
             refreshToken={gatewayRefresh}
             l1Events={eventsState?.l1 ?? null}
+            hostPollingActive={l1HostPollActive}
           />
         )}
       </main>

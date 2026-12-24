@@ -36,16 +36,50 @@ function StatusPill({
   );
 }
 
+function HostPollingIndicator({
+  l1Events,
+  hostPollingActive,
+}: {
+  readonly l1Events: L1EventsState | null;
+  readonly hostPollingActive: boolean;
+}): ReactNode {
+  if (!hostPollingActive) return null;
+  const kernelSseHealthy = Boolean(l1Events?.connected && !l1Events.stale);
+  return (
+    <span
+      className="tag-pill"
+      data-testid="l1-host-polling-indicator"
+      data-poll-mode={
+        kernelSseHealthy ? "uncovered-host-backoff" : "sse-fallback"
+      }
+      title="Host /v1/events proxies Kernel SSE only; foreground backoff polling refreshes uncovered Host-only state."
+    >
+      {kernelSseHealthy
+        ? "Kernel SSE + Host Backoff Poll (5–60s)"
+        : "Host Backoff Poll (5–60s)"}
+    </span>
+  );
+}
+
+function computeWaitRetryDelayMs(attempt: number): number {
+  const safeAttempt = Math.max(0, Math.floor(attempt));
+  const base = Math.min(1_000 * 2 ** safeAttempt, 30_000);
+  const jitter = 0.8 + 0.4 * Math.random();
+  return Math.round(Math.min(30_000, Math.max(1_000, base * jitter)));
+}
+
 export interface L1ServicesPanelProps {
   readonly client: ConsoleClientPort;
   readonly refreshToken: number;
   readonly l1Events: L1EventsState | null;
+  readonly hostPollingActive?: boolean;
 }
 
 export function L1ServicesPanel({
   client,
   refreshToken,
   l1Events,
+  hostPollingActive = false,
 }: L1ServicesPanelProps): ReactNode {
   const [status, setStatus] = useState<ModuleStatus>("loading");
   const [unavailableReason, setUnavailableReason] = useState<string | null>(
@@ -144,6 +178,10 @@ export function L1ServicesPanel({
           <h2>Services</h2>
           <span className="readonly-badge">Read-Only</span>
           <StatusPill status={effectiveStatus} />
+          <HostPollingIndicator
+            l1Events={l1Events}
+            hostPollingActive={hostPollingActive}
+          />
         </div>
         <div className="panel-actions">
           {checkedAt && <span className="muted mono">Checked {checkedAt}</span>}
@@ -323,6 +361,7 @@ export interface L1ActivitiesPanelProps {
   readonly client: ConsoleClientPort;
   readonly refreshToken: number;
   readonly l1Events: L1EventsState | null;
+  readonly hostPollingActive?: boolean;
   readonly enableWaitLoop?: boolean;
 }
 
@@ -330,6 +369,7 @@ export function L1ActivitiesPanel({
   client,
   refreshToken,
   l1Events,
+  hostPollingActive = false,
   enableWaitLoop = true,
 }: L1ActivitiesPanelProps): ReactNode {
   const [status, setStatus] = useState<ModuleStatus>("loading");
@@ -360,10 +400,14 @@ export function L1ActivitiesPanel({
     readonly L1ActivityEventSummaryDto[]
   >([]);
   const [waitTerminated, setWaitTerminated] = useState(false);
+  const [waitGapNotice, setWaitGapNotice] = useState<string | null>(null);
 
   const listReqId = useRef(0);
   const detailReqId = useRef(0);
-  const waitSeqRef = useRef<Map<string, number>>(new Map());
+  const selectedIdRef = useRef<string | null>(null);
+  const waitCursorRef = useRef<
+    Map<string, { readonly afterSeq: number; readonly snapshotTail?: number }>
+  >(new Map());
 
   const loadList = useCallback(
     async (offset = 0, append = false) => {
@@ -404,10 +448,12 @@ export function L1ActivitiesPanel({
   const inspectActivity = useCallback(
     async (activityId: string, resetLogs = true) => {
       const reqId = ++detailReqId.current;
+      selectedIdRef.current = activityId;
       setSelectedId(activityId);
       setDetailError(null);
       if (resetLogs) {
         setWaitTerminated(false);
+        setWaitGapNotice(null);
         setRecentEvents([]);
       }
       try {
@@ -458,31 +504,44 @@ export function L1ActivitiesPanel({
   );
 
   const loadMoreNoteHistory = useCallback(async () => {
-    if (!selectedId) return;
+    const activityId = selectedId;
+    if (!activityId) return;
+    const gen = detailReqId.current;
     try {
       const res = await client.l1Activities({
         action: "note_history",
-        activityId: selectedId,
+        activityId,
         offset: noteHistory.length,
       });
+      if (gen !== detailReqId.current || selectedIdRef.current !== activityId) {
+        return;
+      }
       if (res.action === "note_history" && res.available) {
         setNoteHistory((prev) => [...prev, ...res.entries]);
         setNoteHistoryTotal(res.total);
         setNoteHistoryHasMore(res.hasMore);
       }
     } catch (cause) {
+      if (gen !== detailReqId.current || selectedIdRef.current !== activityId) {
+        return;
+      }
       setDetailError(errorMessage(cause));
     }
   }, [client, noteHistory.length, selectedId]);
 
   const loadMoreLogs = useCallback(async () => {
-    if (!selectedId || !logsState) return;
+    const activityId = selectedId;
+    if (!activityId || !logsState) return;
+    const gen = detailReqId.current;
     try {
       const next = await client.l1Activities({
         action: "read_logs",
-        activityId: selectedId,
+        activityId,
         offset: logsState.next,
       });
+      if (gen !== detailReqId.current || selectedIdRef.current !== activityId) {
+        return;
+      }
       if (next.action === "read_logs" && next.available) {
         setLogsState(next);
         setLogsBuffer((prev) =>
@@ -490,6 +549,9 @@ export function L1ActivitiesPanel({
         );
       }
     } catch (cause) {
+      if (gen !== detailReqId.current || selectedIdRef.current !== activityId) {
+        return;
+      }
       setDetailError(errorMessage(cause));
     }
   }, [client, logsState, selectedId]);
@@ -504,12 +566,27 @@ export function L1ActivitiesPanel({
     }
   }, [inspectActivity, refreshToken, selectedId]);
 
-  // Independent read-only activityWait loop per selected (activityId, seq)
+  // Independent read-only activityWait loop per selected (activityId, seq, snapshotTail)
   useEffect(() => {
     if (!enableWaitLoop || !selectedId || waitTerminated) return;
+    const activityId = selectedId;
     let cancelled = false;
     const isCancelled = (): boolean => cancelled;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let errorAttempt = 0;
+
+    const scheduleStep = (delayMs: number) => {
+      if (isCancelled()) return;
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "hidden"
+      ) {
+        return;
+      }
+      timer = setTimeout(() => {
+        void step();
+      }, delayMs);
+    };
 
     const step = async () => {
       if (isCancelled()) return;
@@ -519,35 +596,89 @@ export function L1ActivitiesPanel({
       ) {
         return;
       }
-      const afterSeq = waitSeqRef.current.get(selectedId);
+      const cursor = waitCursorRef.current.get(activityId);
       try {
         const res = await client.l1Activities({
           action: "wait",
-          activityId: selectedId,
-          ...(afterSeq !== undefined ? { afterSeq } : {}),
+          activityId,
+          ...(cursor !== undefined ? { afterSeq: cursor.afterSeq } : {}),
+          ...(cursor?.snapshotTail !== undefined
+            ? { snapshotTail: cursor.snapshotTail }
+            : {}),
           timeoutMs: 2_000,
         });
         if (isCancelled()) return;
-        if (res.action !== "wait" || !res.available) {
+        if (res.action !== "wait") return;
+        if (!res.available) {
+          const delay = computeWaitRetryDelayMs(errorAttempt);
+          errorAttempt += 1;
+          scheduleStep(delay);
           return;
         }
-        waitSeqRef.current.set(selectedId, res.nextSeq);
+
+        errorAttempt = 0;
+        if (res.gapDetected) {
+          waitCursorRef.current.delete(activityId);
+          setWaitGapNotice(
+            res.reason
+              ? `Activity event cursor gap detected (${res.reason}); resyncing snapshot.`
+              : "Activity event cursor gap detected; resyncing snapshot.",
+          );
+          if (res.events.length > 0) {
+            setRecentEvents((prev) => {
+              const seen = new Set<number>();
+              const merged: L1ActivityEventSummaryDto[] = [];
+              for (const ev of [...res.events, ...prev]) {
+                if (seen.has(ev.seq)) continue;
+                seen.add(ev.seq);
+                merged.push(ev);
+              }
+              return merged.slice(0, 25);
+            });
+          }
+          void inspectActivity(activityId, false);
+          if (res.terminated) {
+            setWaitTerminated(true);
+            return;
+          }
+          scheduleStep(250);
+          return;
+        }
+
+        waitCursorRef.current.set(
+          activityId,
+          res.hasMore
+            ? { afterSeq: res.nextSeq, snapshotTail: res.snapshotTail }
+            : { afterSeq: res.nextSeq },
+        );
         if (res.events.length > 0) {
-          setRecentEvents((prev) => [...res.events, ...prev].slice(0, 25));
-          void inspectActivity(selectedId, false);
+          setRecentEvents((prev) => {
+            const seen = new Set<number>();
+            const merged: L1ActivityEventSummaryDto[] = [];
+            for (const ev of [...res.events, ...prev]) {
+              if (seen.has(ev.seq)) continue;
+              seen.add(ev.seq);
+              merged.push(ev);
+            }
+            return merged.slice(0, 25);
+          });
+          void inspectActivity(activityId, false);
         }
         if (res.terminated) {
           setWaitTerminated(true);
           return;
         }
-      } catch {
-        // Transient wait failure stops tight looping; next refresh or visibility resume will recover.
-        return;
-      }
-      if (!isCancelled()) {
-        timer = setTimeout(() => {
-          void step();
-        }, 250);
+        scheduleStep(res.hasMore ? 0 : 250);
+      } catch (cause) {
+        if (isCancelled()) return;
+        const msg = errorMessage(cause);
+        if (msg.includes("NOT_FOUND") || msg.includes("ACTIVITY_NOT_FOUND")) {
+          setWaitTerminated(true);
+          return;
+        }
+        const delay = computeWaitRetryDelayMs(errorAttempt);
+        errorAttempt += 1;
+        scheduleStep(delay);
       }
     };
 
@@ -557,8 +688,12 @@ export function L1ActivitiesPanel({
         typeof document !== "undefined" &&
         document.visibilityState !== "hidden"
       ) {
+        errorAttempt = 0;
         if (timer) clearTimeout(timer);
         void step();
+      } else if (timer) {
+        clearTimeout(timer);
+        timer = null;
       }
     };
 
@@ -590,6 +725,10 @@ export function L1ActivitiesPanel({
           <h2>Activities &amp; Handoff Notes</h2>
           <span className="readonly-badge">Read-Only</span>
           <StatusPill status={effectiveStatus} />
+          <HostPollingIndicator
+            l1Events={l1Events}
+            hostPollingActive={hostPollingActive}
+          />
         </div>
         <div className="panel-actions">
           {checkedAt && <span className="muted mono">Checked {checkedAt}</span>}
@@ -828,7 +967,7 @@ export function L1ActivitiesPanel({
                   </pre>
                 </div>
 
-                {recentEvents.length > 0 && (
+                {(recentEvents.length > 0 || waitGapNotice) && (
                   <div
                     className="sub-section"
                     data-testid="activity-wait-events"
@@ -837,14 +976,25 @@ export function L1ActivitiesPanel({
                       Live Wait Events
                       {waitTerminated ? " (terminated)" : ""}
                     </h4>
-                    <ul className="probe-list">
-                      {recentEvents.map((ev) => (
-                        <li key={ev.seq} className="mono">
-                          #{String(ev.seq)} {ev.kind} ({ev.at})
-                          {ev.reason ? ` — ${ev.reason}` : ""}
-                        </li>
-                      ))}
-                    </ul>
+                    {waitGapNotice && (
+                      <div
+                        className="console-alert is-warn"
+                        role="status"
+                        data-testid="activity-wait-gap-notice"
+                      >
+                        {waitGapNotice}
+                      </div>
+                    )}
+                    {recentEvents.length > 0 && (
+                      <ul className="probe-list">
+                        {recentEvents.map((ev) => (
+                          <li key={ev.seq} className="mono">
+                            #{String(ev.seq)} {ev.kind} ({ev.at})
+                            {ev.reason ? ` — ${ev.reason}` : ""}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
                 )}
               </>
@@ -860,19 +1010,18 @@ export function L1ActivitiesPanel({
 
 export interface L1AppsBindingsPanelProps {
   readonly client: ConsoleClientPort;
-  readonly pinnedRoot: string;
   readonly refreshToken: number;
 }
 
 export function L1AppsBindingsPanel({
   client,
-  pinnedRoot,
   refreshToken,
 }: L1AppsBindingsPanelProps): ReactNode {
   const [status, setStatus] = useState<ModuleStatus>("loading");
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<L1AppsBindingsResponse | null>(null);
   const reqIdRef = useRef(0);
+  const activeHeadCidRef = useRef<string | null>(null);
 
   const load = useCallback(
     async (
@@ -882,19 +1031,25 @@ export function L1AppsBindingsPanel({
       appendBindings = false,
     ) => {
       const reqId = ++reqIdRef.current;
-      if (!appendApps && !appendBindings) {
+      const isPagination = appendApps || appendBindings;
+      if (!isPagination) {
         setStatus((prev) => (prev === "ready" ? "ready" : "loading"));
       }
       setError(null);
       try {
+        // Fresh loads & Refresh renew the latest Content head (root: null).
+        // Pagination pins to the active view's headCid so pages stay consistent.
         const res = await client.l1AppsBindings({
-          root: pinnedRoot.length > 0 ? pinnedRoot : null,
+          root: isPagination ? activeHeadCidRef.current : null,
           appsOffset,
           bindingsOffset,
         });
         if (reqId !== reqIdRef.current) return;
+        if (!isPagination) {
+          activeHeadCidRef.current = res.headCid;
+        }
         setData((prev) => {
-          if (!prev || (!appendApps && !appendBindings)) return res;
+          if (!prev || !isPagination) return res;
           return {
             ...res,
             apps: appendApps ? [...prev.apps, ...res.apps] : res.apps,
@@ -914,7 +1069,7 @@ export function L1AppsBindingsPanel({
         setError(errorMessage(cause));
       }
     },
-    [client, pinnedRoot],
+    [client],
   );
 
   useEffect(() => {
@@ -1106,12 +1261,14 @@ export interface L1GatewayPanelProps {
   readonly client: ConsoleClientPort;
   readonly refreshToken: number;
   readonly l1Events: L1EventsState | null;
+  readonly hostPollingActive?: boolean;
 }
 
 export function L1GatewayPanel({
   client,
   refreshToken,
   l1Events,
+  hostPollingActive = false,
 }: L1GatewayPanelProps): ReactNode {
   const [status, setStatus] = useState<ModuleStatus>("loading");
   const [hostStatus, setHostStatus] = useState<L1HostStatusResponseDto | null>(
@@ -1158,6 +1315,10 @@ export function L1GatewayPanel({
           <h2>Host &amp; Gateway</h2>
           <span className="readonly-badge">Read-Only</span>
           <StatusPill status={effectiveStatus} />
+          <HostPollingIndicator
+            l1Events={l1Events}
+            hostPollingActive={hostPollingActive}
+          />
         </div>
         <div className="panel-actions">
           {hostStatus && (
@@ -1215,6 +1376,10 @@ export function L1GatewayPanel({
               <dd className="mono">{hostStatus.gateway.state}</dd>
               <dt>Listening</dt>
               <dd>{hostStatus.gateway.listening ? "yes" : "no"}</dd>
+              <dt>Last Success</dt>
+              <dd className="mono" data-testid="gateway-last-success">
+                {hostStatus.gateway.lastSuccessAt ?? "never"}
+              </dd>
               {hostStatus.gateway.endpoint && (
                 <>
                   <dt>Endpoint</dt>
@@ -1228,6 +1393,57 @@ export function L1GatewayPanel({
                 </>
               )}
             </dl>
+
+            <div className="sub-section" data-testid="gateway-members-card">
+              <h4>
+                Remote Members (
+                {hostStatus.gateway.membersAvailable
+                  ? String(hostStatus.gateway.members.length)
+                  : "unavailable"}
+                )
+              </h4>
+              {!hostStatus.gateway.membersAvailable ? (
+                <p className="muted">
+                  Remote member status projection is unavailable on this Host
+                  build.
+                </p>
+              ) : hostStatus.gateway.members.length === 0 ? (
+                <p className="muted">No remote members configured.</p>
+              ) : (
+                <table
+                  className="console-table"
+                  data-testid="gateway-members-table"
+                >
+                  <thead>
+                    <tr>
+                      <th>Device ID</th>
+                      <th>Auth</th>
+                      <th>Connected</th>
+                      <th>Conn / Streams</th>
+                      <th>Last Success</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {hostStatus.gateway.members.map((member) => (
+                      <tr key={member.deviceId}>
+                        <td className="mono">{member.deviceId}</td>
+                        <td>{member.authorized ? "yes" : "no"}</td>
+                        <td>
+                          {member.connected ? "connected" : "disconnected"}
+                        </td>
+                        <td className="mono">
+                          {String(member.activeConnections)} /{" "}
+                          {String(member.activeStreams)}
+                        </td>
+                        <td className="mono">
+                          {member.lastSuccessAt ?? "never"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
           </div>
 
           <div className="detail-card" data-testid="watchdog-status-card">

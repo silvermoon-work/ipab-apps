@@ -323,6 +323,18 @@ function createMockClient(): MockConsoleClient {
         listening: true,
         reason: null,
         endpoint: "http://127.0.0.1:8080",
+        lastSuccessAt: "2026-01-01T00:00:00Z",
+        members: [
+          {
+            deviceId: "peer-remote-1",
+            authorized: true,
+            connected: true,
+            activeConnections: 1,
+            activeStreams: 2,
+            lastSuccessAt: "2026-01-01T00:00:00Z",
+          },
+        ],
+        membersAvailable: true,
       },
       events: {
         available: true,
@@ -560,6 +572,7 @@ function createMockClient(): MockConsoleClient {
           nextSeq,
           snapshotTail: nextSeq,
           hasMore: false,
+          gapDetected: false,
           timedOut: false,
           terminated: true,
           reason: "activity stopped",
@@ -1762,6 +1775,7 @@ describe("ConsoleApp UI", { tags: ["unit"] }, () => {
         nextSeq: 1,
         snapshotTail: 1,
         hasMore: false,
+        gapDetected: false,
         terminated: true,
         timedOut: false,
         reason: null,
@@ -2159,6 +2173,7 @@ describe("ConsoleApp UI", { tags: ["unit"] }, () => {
           nextSeq: 10,
           snapshotTail: 10,
           hasMore: false,
+          gapDetected: false,
           timedOut: false,
           terminated: true,
           reason: "activity stopped",
@@ -2188,6 +2203,9 @@ describe("ConsoleApp UI", { tags: ["unit"] }, () => {
           listening: false,
           reason: "socket reset",
           endpoint: "wss://gw.example",
+          lastSuccessAt: null,
+          members: [],
+          membersAvailable: true,
         },
         events: {
           available: true,
@@ -2519,6 +2537,9 @@ describe("ConsoleApp UI", { tags: ["unit"] }, () => {
             listening: false,
             reason: null,
             endpoint: null,
+            lastSuccessAt: null,
+            members: [],
+            membersAvailable: false,
           },
           events: {
             available: true,
@@ -2941,6 +2962,9 @@ describe("ConsoleApp UI", { tags: ["unit"] }, () => {
             listening: false,
             reason: null,
             endpoint: null,
+            lastSuccessAt: null,
+            members: [],
+            membersAvailable: false,
           },
           events: staleEvents,
           checkedAt: "2026-04-20T00:00:00.000Z",
@@ -3360,6 +3384,9 @@ describe("ConsoleApp UI", { tags: ["unit"] }, () => {
           listening: false,
           endpoint: null,
           reason: "listener pending",
+          lastSuccessAt: null,
+          members: [],
+          membersAvailable: false,
         },
         events: {
           available: false,
@@ -3401,5 +3428,510 @@ describe("ConsoleApp UI", { tags: ["unit"] }, () => {
     expect(container.textContent).toContain("gw rpc failed");
     await click(findButtons(container, "Retry")[0]!);
     expect(container.textContent).toContain("gw rpc failed");
+  });
+
+  it("WI99: resumes wait cursor with snapshotTail, handles gapDetected reset + reload, and stops on terminal", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = createMockClient();
+      const origActivities = client.l1Activities.getMockImplementation()!;
+      const waitCalls: Array<Record<string, unknown>> = [];
+      let waitStep = 0;
+      let inspectCount = 0;
+
+      client.l1Activities.mockImplementation((req) => {
+        if (req.action === "inspect") {
+          inspectCount += 1;
+          return origActivities(req);
+        }
+        if (req.action === "wait") {
+          waitCalls.push({ ...req });
+          waitStep += 1;
+          if (waitStep === 1) {
+            return Promise.resolve({
+              action: "wait",
+              available: true,
+              activityId: "act-1",
+              events: [
+                {
+                  seq: 5,
+                  kind: "activity.note_updated",
+                  at: "2026-01-01T00:00:05Z",
+                  submissionId: null,
+                  reason: "note v1",
+                },
+              ],
+              nextSeq: 5,
+              snapshotTail: 7,
+              hasMore: true,
+              gapDetected: false,
+              timedOut: false,
+              terminated: false,
+              reason: null,
+              checkedAt: "2026-01-01T00:00:05Z",
+            });
+          }
+          if (waitStep === 2) {
+            return Promise.resolve({
+              action: "wait",
+              available: true,
+              activityId: "act-1",
+              events: [
+                {
+                  seq: 5,
+                  kind: "activity.note_updated",
+                  at: "2026-01-01T00:00:05Z",
+                  submissionId: null,
+                  reason: "dup",
+                },
+                {
+                  seq: 10,
+                  kind: "activity.resynced",
+                  at: "2026-01-01T00:00:10Z",
+                  submissionId: null,
+                  reason: null,
+                },
+              ],
+              nextSeq: 0,
+              snapshotTail: 0,
+              hasMore: false,
+              gapDetected: true,
+              timedOut: false,
+              terminated: false,
+              reason: "cursor expired",
+              checkedAt: "2026-01-01T00:00:06Z",
+            });
+          }
+          if (waitStep === 3) {
+            return Promise.resolve({
+              action: "wait",
+              available: true,
+              activityId: "act-1",
+              events: [],
+              nextSeq: 0,
+              snapshotTail: 0,
+              hasMore: false,
+              gapDetected: true,
+              timedOut: false,
+              terminated: true,
+              reason: null,
+              checkedAt: "2026-01-01T00:00:12Z",
+            });
+          }
+          return Promise.reject(new Error("ACTIVITY_NOT_FOUND"));
+        }
+        return origActivities(req);
+      });
+
+      const container = await mountConsole(client, 0, true);
+      await click(findButtons(container, "Activities")[0]!);
+      await click(findButtons(container, "Inspect")[0]!);
+
+      // Step 1 returned hasMore=true -> immediate drain (0ms) with afterSeq=5, snapshotTail=7
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      // Step 2 returned gapDetected=true -> shows notice, resets cursor to 0, reloads detail, polls again after 150ms
+      expect(
+        container.querySelector('[data-testid="activity-wait-gap-notice"]'),
+      ).not.toBeNull();
+      expect(waitCalls.length).toBeGreaterThanOrEqual(2);
+      expect(waitCalls[1]).toMatchObject({
+        action: "wait",
+        activityId: "act-1",
+        afterSeq: 5,
+        snapshotTail: 7,
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(waitCalls.length).toBe(3);
+      expect(waitCalls[2]).toMatchObject({
+        action: "wait",
+        activityId: "act-1",
+      });
+      expect(waitCalls[2]!.afterSeq).toBeUndefined();
+      expect(inspectCount).toBeGreaterThanOrEqual(2);
+      // Step 3 returned terminated=true -> watch stopped, no 4th call
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(waitCalls.length).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("WI100: keeps L1 Host backoff polling active with indicator on Services/Activities/Gateway even when Kernel SSE is healthy", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = createMockClient();
+      const origServices = client.l1Services.getMockImplementation()!;
+      let serviceListCalls = 0;
+      client.l1Services.mockImplementation((req) => {
+        if (req.action === "list") {
+          serviceListCalls += 1;
+        }
+        return origServices(req);
+      });
+
+      // pollIntervalMs = 2000, Kernel SSE in default mock is mode="sse", connected=true, stale=false
+      const container = await mountConsole(client, 2000, true);
+      await click(findButtons(container, "Services")[0]!);
+
+      expect(
+        container.querySelector('[data-testid="l1-host-polling-indicator"]'),
+      ).not.toBeNull();
+      const initialCalls = serviceListCalls;
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6500);
+      });
+      expect(serviceListCalls).toBeGreaterThan(initialCalls);
+
+      await click(findButtons(container, "Gateway")[0]!);
+      expect(
+        container.querySelector('[data-testid="l1-host-polling-indicator"]'),
+      ).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("WI101: renews latest Content head on Apps & Bindings refresh and pins active headCid across Load More pages", async () => {
+    const client = createMockClient();
+    const appsCalls: Array<Record<string, unknown>> = [];
+    let headCall = 0;
+
+    client.l1AppsBindings.mockImplementation((req) => {
+      appsCalls.push({ ...(req ?? {}) });
+      const requestedRoot = req?.root ?? null;
+      const appsOffset = req?.appsOffset ?? 0;
+      const bindingsOffset = req?.bindingsOffset ?? 0;
+      if (!requestedRoot) {
+        headCall += 1;
+      }
+      const headCid =
+        requestedRoot ?? (headCall === 1 ? "bafyhead-v1" : "bafyhead-v2");
+      return Promise.resolve({
+        headCid,
+        apps: [
+          {
+            name: appsOffset === 0 ? `app-${headCid}-1` : `app-${headCid}-2`,
+            path: `/ipab/apps/app-${headCid}-${appsOffset === 0 ? "1" : "2"}`,
+            cid: "bafyapp1",
+            kind: "bundle",
+            status: "ok",
+            issue: null,
+          },
+        ],
+        totalApps: 2,
+        appsOffset,
+        appsLimit: 1,
+        appsHasMore: appsOffset === 0,
+        bindings: [
+          {
+            schema:
+              bindingsOffset === 0
+                ? `schema-${headCid}-1`
+                : `schema-${headCid}-2`,
+            path: `/ipab/open/schema-${headCid}-${bindingsOffset === 0 ? "1" : "2"}`,
+            targetCid: "bafyapp1",
+            kind: "bundle",
+            status: "matched",
+            matchedAliases: ["app-1"],
+            issue: null,
+          },
+        ],
+        totalBindings: 2,
+        bindingsOffset,
+        bindingsLimit: 1,
+        bindingsHasMore: bindingsOffset === 0,
+        fallback: {
+          present: false,
+          path: "/ipab/open/fallback",
+          targetCid: null,
+          kind: null,
+          status: "unset",
+          matchedAliases: [],
+          issue: null,
+        },
+        warnings: [],
+        truncatedScan: false,
+        checkedAt: "2026-01-01T00:00:00Z",
+      });
+    });
+
+    const container = await mountConsole(client, 0, true);
+    await click(findButtons(container, "Apps & Bindings")[0]!);
+    expect(appsCalls[0]?.["root"]).toBeNull();
+    expect(container.textContent).toContain("app-bafyhead-v1-1");
+
+    // Load More Apps pins bafyhead-v1
+    await click(findButtons(container, "Load More Apps")[0]!);
+    expect(appsCalls[1]?.["root"]).toBe("bafyhead-v1");
+    expect(container.textContent).toContain("app-bafyhead-v1-2");
+
+    // Refresh renews head (root: null -> bafyhead-v2)
+    await click(findButtons(container, "Refresh")[1]!);
+    expect(appsCalls[2]?.["root"]).toBeNull();
+    expect(container.textContent).toContain("app-bafyhead-v2-1");
+
+    // Load More Bindings pins renewed bafyhead-v2
+    await click(findButtons(container, "Load More Bindings")[0]!);
+    expect(appsCalls[3]?.["root"]).toBe("bafyhead-v2");
+    expect(container.textContent).toContain("schema-bafyhead-v2-2");
+  });
+
+  it("WI102: renders Gateway lastSuccessAt and remote members table", async () => {
+    const client = createMockClient();
+    const baseStatus = await client.l1HostStatus();
+    if (!baseStatus.available) throw new Error("expected available");
+    let gwCall = 0;
+    client.l1HostStatus.mockImplementation(() => {
+      gwCall += 1;
+      if (gwCall === 1) {
+        return Promise.resolve({
+          ...baseStatus,
+          gateway: {
+            ...baseStatus.gateway,
+            lastSuccessAt: "2026-01-01T00:00:00Z",
+            membersAvailable: true,
+            members: [
+              {
+                deviceId: "peer-remote-1",
+                authorized: true,
+                connected: true,
+                activeConnections: 1,
+                activeStreams: 2,
+                lastSuccessAt: "2026-01-01T00:00:00Z",
+              },
+              {
+                deviceId: "peer-remote-2",
+                authorized: false,
+                connected: false,
+                activeConnections: 0,
+                activeStreams: 0,
+                lastSuccessAt: null,
+              },
+            ],
+          },
+        });
+      }
+      return Promise.resolve({
+        ...baseStatus,
+        gateway: {
+          ...baseStatus.gateway,
+          lastSuccessAt: null,
+          membersAvailable: true,
+          members: [],
+        },
+      });
+    });
+
+    const container = await mountConsole(client, 0, true);
+    await click(findButtons(container, "Gateway")[0]!);
+
+    expect(
+      container.querySelector('[data-testid="gateway-last-success"]')
+        ?.textContent,
+    ).toContain("2026-01-01T00:00:00Z");
+    const table = container.querySelector(
+      '[data-testid="gateway-members-table"]',
+    );
+    expect(table).not.toBeNull();
+    expect(table?.textContent).toContain("peer-remote-1");
+    expect(table?.textContent).toContain("connected");
+    expect(table?.textContent).toContain("peer-remote-2");
+    expect(table?.textContent).toContain("disconnected");
+    expect(table?.textContent).toContain("never");
+
+    // Refresh into empty configured members state
+    await click(findButtons(container, "Refresh Host Status")[0]!);
+    expect(container.textContent).toContain("No remote members configured.");
+  });
+
+  it("WI103: discards late loadMoreLogs and loadMoreNoteHistory responses when switching from activity A to B", async () => {
+    const client = createMockClient();
+    const origActivities = client.l1Activities.getMockImplementation()!;
+    let resolveALogs:
+      | ((v: Awaited<ReturnType<ConsoleClientPort["l1Activities"]>>) => void)
+      | null = null;
+    let resolveAHistory:
+      | ((v: Awaited<ReturnType<ConsoleClientPort["l1Activities"]>>) => void)
+      | null = null;
+
+    const makeActivity = (id: string) => ({
+      activityId: id,
+      appCid: `bafy-${id}`,
+      targetId: `ipab://local/${id}`,
+      lifecycle: "active",
+      processState: "running",
+      linkState: "attached",
+      operationState: "idle",
+      attachmentCount: 1,
+      activeRunStatus: "running",
+      sessionId: `sess-${id}`,
+      detachedSince: null,
+      lastInteractionAt: "2026-01-01T00:01:00Z",
+      updatedAt: "2026-01-01T00:01:00Z",
+    });
+
+    client.l1Activities.mockImplementation((req) => {
+      if (req.action === "list") {
+        return Promise.resolve({
+          action: "list",
+          available: true,
+          activities: [makeActivity("act-A"), makeActivity("act-B")],
+          total: 2,
+          offset: 0,
+          limit: 25,
+          hasMore: false,
+          checkedAt: "2026-01-01T00:00:00Z",
+        });
+      }
+      if (req.action === "inspect") {
+        const id = req.activityId;
+        return Promise.resolve({
+          action: "inspect",
+          available: true,
+          activity: {
+            ...makeActivity(id),
+            createdAt: "2026-01-01T00:00:00Z",
+            activeRun: null,
+            attachments: [],
+            note: {
+              activityId: id,
+              version: 2,
+              text: `Current note for ${id}`,
+              textTruncated: false,
+              author: "agent",
+              operationId: "op-2",
+              updatedAt: "2026-01-01T00:02:00Z",
+            },
+            noteAvailable: true,
+            noteError: null,
+          },
+          checkedAt: "2026-01-01T00:00:00Z",
+        });
+      }
+      if (req.action === "note_history") {
+        const id = req.activityId;
+        const offset = req.offset ?? 0;
+        if (id === "act-A" && offset > 0) {
+          return new Promise((resolve) => {
+            resolveAHistory = resolve;
+          });
+        }
+        return Promise.resolve({
+          action: "note_history",
+          available: true,
+          activityId: id,
+          entries: [
+            {
+              version: 1,
+              text: `History v1 for ${id}`,
+              textTruncated: false,
+              author: "agent",
+              operationId: "op-1",
+              createdAt: "2026-01-01T00:01:00Z",
+            },
+          ],
+          total: 2,
+          offset: 0,
+          limit: 20,
+          hasMore: true,
+          checkedAt: "2026-01-01T00:02:00Z",
+        });
+      }
+      if (req.action === "read_logs") {
+        const id = req.activityId;
+        if (id === "act-A" && req.offset !== undefined && req.offset !== null) {
+          return new Promise((resolve) => {
+            resolveALogs = resolve;
+          });
+        }
+        return Promise.resolve({
+          action: "read_logs",
+          available: true,
+          activityId: id,
+          first: "10",
+          next: "20",
+          end: "20",
+          byteLength: 12,
+          gapDetected: false,
+          hasMore: true,
+          text: `Initial log for ${id}\n`,
+          checkedAt: "2026-01-01T00:02:00Z",
+        });
+      }
+      return origActivities(req);
+    });
+
+    const container = await mountConsole(client, 0, true);
+    await click(findButtons(container, "Activities")[0]!);
+    await click(findButtons(container, "Inspect")[0]!);
+    expect(container.textContent).toContain("Initial log for act-A");
+
+    // Start in-flight older logs + note history pagination on act-A
+    const loadOlderBtn = findButtons(container, "Load More Logs")[0]!;
+    const loadMoreHistoryBtn = findButtons(container, "Load More History")[0]!;
+    await act(async () => {
+      loadOlderBtn.click();
+      loadMoreHistoryBtn.click();
+      await Promise.resolve();
+    });
+    expect(resolveALogs).not.toBeNull();
+    expect(resolveAHistory).not.toBeNull();
+
+    // Switch to act-B before act-A's late pages resolve
+    await click(findButtons(container, "Inspect")[1]!);
+    expect(container.textContent).toContain("Initial log for act-B");
+    expect(container.textContent).toContain("History v1 for act-B");
+
+    // Now resolve act-A's late responses -> must NOT mix into act-B
+    await act(async () => {
+      resolveALogs!({
+        action: "read_logs",
+        available: true,
+        activityId: "act-A",
+        first: "0",
+        next: "10",
+        end: "20",
+        byteLength: 18,
+        gapDetected: false,
+        hasMore: false,
+        text: "STALE_LOG_FROM_A\n",
+        checkedAt: "2026-01-01T00:03:00Z",
+      });
+      resolveAHistory!({
+        action: "note_history",
+        available: true,
+        activityId: "act-A",
+        entries: [
+          {
+            version: 0,
+            text: "STALE_HISTORY_FROM_A",
+            textTruncated: false,
+            author: "agent",
+            operationId: "op-0",
+            createdAt: "2026-01-01T00:00:00Z",
+          },
+        ],
+        total: 2,
+        offset: 1,
+        limit: 20,
+        hasMore: false,
+        checkedAt: "2026-01-01T00:03:00Z",
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).toContain("Initial log for act-B");
+    expect(container.textContent).toContain("History v1 for act-B");
+    expect(container.textContent).not.toContain("STALE_LOG_FROM_A");
+    expect(container.textContent).not.toContain("STALE_HISTORY_FROM_A");
   });
 });

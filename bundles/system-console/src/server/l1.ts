@@ -30,10 +30,13 @@ import {
   type L1ActivitiesRequest,
   type L1ActivitiesResponse,
   type L1ActivityDetailDto,
+  type L1ActivityEventSummaryDto,
   type L1ActivitySummaryDto,
   type L1AppsBindingsRequest,
   type L1AppsBindingsResponse,
   type L1EventsState,
+  type L1GatewayMemberStatusDto,
+  type L1GatewayStatusDto,
   type L1HostStatusResponseDto,
   type L1NoteCurrentDto,
   type L1NoteHistoryEntryDto,
@@ -92,6 +95,40 @@ export function deriveL1EndpointFromKernelEndpoint(
 }
 
 /**
+ * Public L1 Host `POST /v1/activities/wait` contract (read-only long-poll over
+ * per-activity event sequences). Declared locally so System Console stays
+ * compatible with `@ipab/host-client@0.3.0-rc.0` while using the public RPC.
+ */
+export interface L1ActivityEventRecord {
+  readonly activityId?: string;
+  readonly seq: number;
+  readonly kind: string;
+  readonly at: string;
+  readonly payload?: unknown;
+  readonly reason: string | null;
+  readonly submissionId: string | null;
+}
+
+export interface L1ActivityWaitInput {
+  readonly activityId: string;
+  readonly afterSeq?: number;
+  readonly snapshotTail?: number;
+  readonly timeoutMs?: number;
+  readonly maxBytes?: number;
+}
+
+export interface L1ActivityWaitResult {
+  readonly activityId: string;
+  readonly events: readonly L1ActivityEventRecord[];
+  readonly nextSeq: number;
+  readonly snapshotTail: number;
+  readonly hasMore: boolean;
+  readonly timedOut: boolean;
+  readonly terminated: boolean;
+  readonly reason: string | null;
+}
+
+/**
  * Strictly read-only subset of `L1IpcClient` permitted inside System Console.
  * Write, attach, heartbeat, detach, suspend, kill, and mutation RPCs are excluded by type.
  */
@@ -106,10 +143,21 @@ export type ReadOnlyL1Client = Pick<
   | "noteGet"
   | "noteHistory"
   | "openEvents"
->;
+> & {
+  readonly activityWait: (
+    input: L1ActivityWaitInput,
+    opts?: { readonly signal?: AbortSignal },
+  ) => Promise<L1ActivityWaitResult>;
+};
 
 export function createReadOnlyL1Client(endpoint: string): ReadOnlyL1Client {
   const client = new L1IpcClient({ endpoint });
+  const maybeWithWait = client as L1IpcClient & {
+    activityWait?: (
+      input: L1ActivityWaitInput,
+      opts?: { readonly signal?: AbortSignal },
+    ) => Promise<L1ActivityWaitResult>;
+  };
   return {
     hostStatus: (opts) => client.hostStatus(opts),
     serviceList: (opts) => client.serviceList(opts),
@@ -118,6 +166,15 @@ export function createReadOnlyL1Client(endpoint: string): ReadOnlyL1Client {
     activityInspect: (activityId, opts) =>
       client.activityInspect(activityId, opts),
     activityLogs: (input, opts) => client.activityLogs(input, opts),
+    activityWait: (input, opts) =>
+      typeof maybeWithWait.activityWait === "function"
+        ? maybeWithWait.activityWait(input, opts)
+        : client.requestJson<L1ActivityWaitResult>(
+            "POST",
+            "/v1/activities/wait",
+            input,
+            opts,
+          ),
     noteGet: (activityId, opts) => client.noteGet(activityId, opts),
     noteHistory: (activityId, opts) => client.noteHistory(activityId, opts),
     openEvents: (options) => client.openEvents(options),
@@ -482,6 +539,65 @@ function projectServiceSummary(view: ServiceView): L1ServiceSummaryDto {
   };
 }
 
+function projectGatewayStatus(
+  raw: L1HostStatusResponse["gateway"] & {
+    readonly lastSuccessAt?: unknown;
+    readonly members?: unknown;
+  },
+): L1GatewayStatusDto {
+  const lastSuccessAt =
+    typeof raw.lastSuccessAt === "string" && raw.lastSuccessAt.trim().length > 0
+      ? raw.lastSuccessAt
+      : null;
+  const membersAvailable = Array.isArray(raw.members);
+  const members: L1GatewayMemberStatusDto[] = [];
+  if (Array.isArray(raw.members)) {
+    for (const entry of raw.members) {
+      if (!entry || typeof entry !== "object") continue;
+      const candidate = entry as Record<string, unknown>;
+      if (
+        typeof candidate.deviceId !== "string" ||
+        candidate.deviceId.length === 0
+      ) {
+        continue;
+      }
+      members.push({
+        deviceId: maskSensitiveText(candidate.deviceId),
+        authorized: candidate.authorized === true,
+        connected: candidate.connected === true,
+        activeConnections:
+          typeof candidate.activeConnections === "number" &&
+          Number.isFinite(candidate.activeConnections) &&
+          candidate.activeConnections >= 0
+            ? Math.trunc(candidate.activeConnections)
+            : 0,
+        activeStreams:
+          typeof candidate.activeStreams === "number" &&
+          Number.isFinite(candidate.activeStreams) &&
+          candidate.activeStreams >= 0
+            ? Math.trunc(candidate.activeStreams)
+            : 0,
+        lastSuccessAt:
+          typeof candidate.lastSuccessAt === "string" &&
+          candidate.lastSuccessAt.trim().length > 0
+            ? candidate.lastSuccessAt
+            : null,
+      });
+    }
+    members.sort((a, b) => a.deviceId.localeCompare(b.deviceId));
+  }
+  return {
+    enabled: raw.enabled,
+    state: raw.state,
+    listening: raw.listening,
+    reason: maskOptionalText(raw.reason),
+    endpoint: maskOptionalText(raw.endpoint ?? null),
+    lastSuccessAt,
+    members,
+    membersAvailable,
+  };
+}
+
 function projectServiceDetail(view: ServiceView): L1ServiceDetailDto {
   const summary = projectServiceSummary(view);
   const argvTemplate = view.service.argvTemplate
@@ -681,13 +797,7 @@ export class SystemConsoleL1Service {
           kernelVersion: status.kernel?.implementation.version ?? null,
           kernelBoot: status.kernel?.abiVersion ?? null,
         },
-        gateway: {
-          enabled: status.gateway.enabled,
-          state: status.gateway.state,
-          listening: status.gateway.listening,
-          reason: maskOptionalText(status.gateway.reason),
-          endpoint: maskOptionalText(status.gateway.endpoint ?? null),
-        },
+        gateway: projectGatewayStatus(status.gateway),
         events: this.l1Events.snapshot(),
         checkedAt,
       };
@@ -951,7 +1061,8 @@ export class SystemConsoleL1Service {
       }
 
       // action === "wait"
-      // Read-only bounded wait over L1 SSE filtered to this activity's session (never calls attach/heartbeat).
+      // Read-only bounded wait via public Host `activityWait` (`POST /v1/activities/wait`).
+      // Never converts Kernel SSE IDs to activity sequences and never calls attach/heartbeat.
       const timeoutMs = Math.min(
         request.timeoutMs ?? DEFAULT_ACTIVITY_WAIT_TIMEOUT_MS,
         MAX_ACTIVITY_WAIT_TIMEOUT_MS,
@@ -960,120 +1071,125 @@ export class SystemConsoleL1Service {
         request.maxBytes ?? MAX_ACTIVITY_WAIT_BYTES,
         MAX_ACTIVITY_WAIT_BYTES,
       );
-      const baseSeq = request.afterSeq ?? 0;
 
-      const inspected = await this.l1Client.activityInspect(
-        request.activityId,
-        { signal },
-      );
-      const isTerminated =
-        inspected.activity.lifecycle === "stopped" ||
-        inspected.activity.processState === "exited" ||
-        inspected.activity.processState === "lost";
-      if (isTerminated) {
-        return {
-          action: "wait",
-          available: true,
-          activityId: request.activityId,
-          events: [],
-          nextSeq: baseSeq,
-          snapshotTail: baseSeq,
-          hasMore: false,
-          timedOut: false,
-          terminated: true,
-          reason: `activity ${inspected.activity.lifecycle}`,
-          checkedAt,
-        };
-      }
-
-      const ac = new AbortController();
-      const onCallerAbort = () => {
-        ac.abort();
+      const waitAc = new AbortController();
+      const onOuterAbort = (): void => {
+        waitAc.abort(signal.reason);
       };
-      signal.addEventListener("abort", onCallerAbort, { once: true });
-      const timer = setTimeout(() => {
-        ac.abort();
+      signal.addEventListener("abort", onOuterAbort, { once: true });
+      const waitTimer = setTimeout(() => {
+        waitAc.abort();
       }, timeoutMs);
-      timer.unref();
 
-      const events: {
-        seq: number;
-        kind: string;
-        at: string;
-        reason: string | null;
-        submissionId: string | null;
-      }[] = [];
-      let nextSeq = baseSeq;
-      let usedBytes = 0;
-      let hasMore = false;
-      let timedOut = false;
-
+      let waitResult: L1ActivityWaitResult;
       try {
-        const stream = await this.l1Client.openEvents({
-          topics: "*",
-          sessions: [request.activityId],
-          ...(baseSeq > 0 ? { lastEventId: String(baseSeq) } : {}),
-          signal: ac.signal,
-        });
-        try {
-          for await (const frame of parseSseFrames(stream, ac.signal)) {
-            if (ac.signal.aborted) break;
-            const parsedId = frame.id ? Number.parseInt(frame.id, 10) : NaN;
-            const seq = Number.isFinite(parsedId)
-              ? Math.max(parsedId, nextSeq + 1)
-              : nextSeq + 1;
-            const masked = truncateMaskedText(
-              frame.data.length > 0 ? frame.data : null,
-              160,
-            );
-            const item = {
-              seq,
-              kind: frame.event ?? "event",
-              at: this.now().toISOString(),
-              reason: masked.text,
-              submissionId: null,
-            };
-            const itemBytes = Buffer.byteLength(JSON.stringify(item), "utf8");
-            if (events.length > 0 && usedBytes + itemBytes > maxBytes) {
-              hasMore = true;
-              stream.cancel();
-              break;
-            }
-            usedBytes += itemBytes;
-            nextSeq = seq;
-            events.push(item);
-            if (events.length >= 20) {
-              hasMore = true;
-              stream.cancel();
-              break;
-            }
-          }
-        } catch (err) {
-          if (signal.aborted) throw err;
-          if (ac.signal.aborted) {
-            timedOut = events.length === 0;
-          } else {
-            throw err;
-          }
-        } finally {
-          stream.cancel();
+        waitResult = await this.l1Client.activityWait(
+          {
+            activityId: request.activityId,
+            ...(request.afterSeq !== undefined
+              ? { afterSeq: request.afterSeq }
+              : {}),
+            ...(request.snapshotTail !== undefined
+              ? { snapshotTail: request.snapshotTail }
+              : {}),
+            timeoutMs,
+            maxBytes,
+          },
+          { signal: waitAc.signal },
+        );
+      } catch (err) {
+        this.checkAborted(signal);
+        if (waitAc.signal.aborted) {
+          return {
+            action: "wait",
+            available: true,
+            activityId: request.activityId,
+            events: [],
+            nextSeq: request.afterSeq ?? 0,
+            snapshotTail: request.snapshotTail ?? request.afterSeq ?? 0,
+            hasMore: false,
+            timedOut: true,
+            terminated: false,
+            gapDetected: false,
+            reason: null,
+            checkedAt,
+          };
         }
+        if (err instanceof HostApiError && err.code === "INVALID_CURSOR") {
+          return {
+            action: "wait",
+            available: true,
+            activityId: request.activityId,
+            events: [],
+            nextSeq: 0,
+            snapshotTail: 0,
+            hasMore: false,
+            timedOut: false,
+            terminated: false,
+            gapDetected: true,
+            reason: maskOptionalText(err.message) ?? "INVALID_CURSOR",
+            checkedAt,
+          };
+        }
+        throw err;
       } finally {
-        clearTimeout(timer);
-        signal.removeEventListener("abort", onCallerAbort);
+        clearTimeout(waitTimer);
+        signal.removeEventListener("abort", onOuterAbort);
       }
+
+      const MAX_WAIT_EVENTS = 20;
+      const events: L1ActivityEventSummaryDto[] = [];
+      let bytesUsed = 0;
+      let locallyTruncated = false;
+      for (const event of waitResult.events) {
+        if (events.length >= MAX_WAIT_EVENTS) {
+          locallyTruncated = true;
+          break;
+        }
+        const normalizedKind = maskSensitiveText(event.kind).trim() || "event";
+        const rawReason =
+          typeof event.reason === "string" && event.reason.trim().length > 0
+            ? maskOptionalText(event.reason)
+            : null;
+        const projected: L1ActivityEventSummaryDto = {
+          seq: event.seq,
+          kind: normalizedKind,
+          at: event.at,
+          reason: rawReason,
+          submissionId: maskOptionalText(event.submissionId),
+        };
+        const eventBytes = Buffer.byteLength(JSON.stringify(projected), "utf8");
+        if (events.length > 0 && bytesUsed + eventBytes > maxBytes) {
+          locallyTruncated = true;
+          break;
+        }
+        events.push(projected);
+        bytesUsed += eventBytes;
+      }
+
+      const firstEvent = events[0];
+      const lastEvent = events[events.length - 1];
+      const gapDetected =
+        request.afterSeq !== undefined &&
+        firstEvent !== undefined &&
+        firstEvent.seq > request.afterSeq + 1;
+      const nextSeq =
+        locallyTruncated && lastEvent !== undefined
+          ? lastEvent.seq
+          : waitResult.nextSeq;
 
       return {
         action: "wait",
         available: true,
-        activityId: request.activityId,
+        activityId: waitResult.activityId,
         events,
         nextSeq,
-        snapshotTail: nextSeq,
-        hasMore,
-        timedOut: timedOut || (ac.signal.aborted && events.length === 0),
-        terminated: false,
-        reason: null,
+        snapshotTail: waitResult.snapshotTail,
+        hasMore: waitResult.hasMore || locallyTruncated,
+        timedOut: waitResult.timedOut,
+        terminated: waitResult.terminated,
+        gapDetected,
+        reason: maskOptionalText(waitResult.reason),
         checkedAt,
       };
     } catch (cause) {

@@ -270,6 +270,7 @@ export const l1ActivitiesInputSchema = z.discriminatedUnion("action", [
       action: z.literal("wait"),
       activityId: nonEmptyIdSchema,
       afterSeq: z.number().int().min(0).optional(),
+      snapshotTail: z.number().int().min(0).optional(),
       timeoutMs: z
         .number()
         .int()
@@ -713,6 +714,7 @@ export type L1ActivitiesResponse =
       readonly hasMore: boolean;
       readonly timedOut: boolean;
       readonly terminated: boolean;
+      readonly gapDetected: boolean;
       readonly reason: string | null;
       readonly checkedAt: string;
     }
@@ -783,12 +785,24 @@ export interface L1WatchdogStatusDto {
   readonly kernelBoot: string | null;
 }
 
+export interface L1GatewayMemberStatusDto {
+  readonly deviceId: string;
+  readonly authorized: boolean;
+  readonly connected: boolean;
+  readonly activeConnections: number;
+  readonly activeStreams: number;
+  readonly lastSuccessAt: string | null;
+}
+
 export interface L1GatewayStatusDto {
   readonly enabled: boolean | null;
   readonly state: string;
   readonly listening: boolean;
   readonly reason: string | null;
   readonly endpoint: string | null;
+  readonly lastSuccessAt: string | null;
+  readonly members: readonly L1GatewayMemberStatusDto[];
+  readonly membersAvailable: boolean;
 }
 
 export type L1HostStatusResponseDto =

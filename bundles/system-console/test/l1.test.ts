@@ -53,6 +53,7 @@ function createMockL1Client(): {
     activityList: ReturnType<typeof vi.fn>;
     activityInspect: ReturnType<typeof vi.fn>;
     activityLogs: ReturnType<typeof vi.fn>;
+    activityWait: ReturnType<typeof vi.fn<ReadOnlyL1Client["activityWait"]>>;
     noteGet: ReturnType<typeof vi.fn>;
     noteHistory: ReturnType<typeof vi.fn>;
     openEvents: ReturnType<typeof vi.fn<ReadOnlyL1Client["openEvents"]>>;
@@ -203,6 +204,25 @@ function createMockL1Client(): {
       next: "47",
       end: "60",
       data: logBase64Url,
+    }),
+    activityWait: vi.fn<ReadOnlyL1Client["activityWait"]>().mockResolvedValue({
+      activityId: "act-1",
+      events: [
+        {
+          seq: 1,
+          kind: "activity.updated",
+          activityId: "act-1",
+          at: "2026-01-01T00:00:01Z",
+          submissionId: null,
+          reason: "status changed",
+        },
+      ],
+      nextSeq: 1,
+      snapshotTail: 1,
+      hasMore: false,
+      timedOut: false,
+      terminated: false,
+      reason: null,
     }),
     noteGet: vi.fn().mockResolvedValue({
       activityId: "act-1",
@@ -688,6 +708,9 @@ describe("SystemConsoleL1Service", { tags: ["unit"] }, () => {
       activityLogs: vi
         .fn()
         .mockRejectedValue(new HostApiError("logs.unavailable", "ring gone")),
+      activityWait: vi
+        .fn()
+        .mockRejectedValue(new HostApiError("wait.failed", "wait failed")),
       noteGet: vi
         .fn()
         .mockRejectedValue(new HostApiError("note.notFound", "no note")),
@@ -831,7 +854,6 @@ describe("SystemConsoleL1Service", { tags: ["unit"] }, () => {
 
   it("exercises wait termination, maxBytes truncation, and timeout", async () => {
     const ac = new AbortController();
-    const enc = new TextEncoder();
 
     const stoppedClient = {
       hostStatus: vi.fn(),
@@ -862,6 +884,16 @@ describe("SystemConsoleL1Service", { tags: ["unit"] }, () => {
         attachments: [],
       }),
       activityLogs: vi.fn(),
+      activityWait: vi.fn().mockResolvedValue({
+        activityId: "act-stop",
+        events: [],
+        nextSeq: 0,
+        snapshotTail: 0,
+        hasMore: false,
+        timedOut: false,
+        terminated: true,
+        reason: "activity stopped",
+      }),
       noteGet: vi.fn(),
       noteHistory: vi.fn(),
       openEvents: vi.fn(),
@@ -886,9 +918,10 @@ describe("SystemConsoleL1Service", { tags: ["unit"] }, () => {
     expect(resStop.available).toBe(true);
     if (resStop.action === "wait" && resStop.available) {
       expect(resStop.terminated).toBe(true);
+      expect(resStop.gapDetected).toBe(false);
     }
 
-    // maxBytes truncation
+    // maxBytes truncation via activityWait RPC
     const liveClient = {
       ...stoppedClient,
       activityInspect: vi.fn().mockResolvedValue({
@@ -914,18 +947,33 @@ describe("SystemConsoleL1Service", { tags: ["unit"] }, () => {
         },
         attachments: [],
       }),
-      openEvents: vi.fn().mockImplementation(() =>
-        Promise.resolve({
-          bytes: (async function* () {
-            await Promise.resolve();
-            yield enc.encode('id: 1\nevent: activity.tick\ndata: "first"\n\n');
-            yield enc.encode(
-              `id: 2\nevent: activity.tick\ndata: "${"x".repeat(120)}"\n\n`,
-            );
-          })(),
-          cancel: vi.fn(),
-        }),
-      ),
+      activityWait: vi.fn().mockResolvedValue({
+        activityId: "act-live",
+        events: [
+          {
+            seq: 1,
+            kind: "activity.tick",
+            activityId: "act-live",
+            at: "2026-01-01T00:00:01Z",
+            submissionId: null,
+            reason: "first",
+          },
+          {
+            seq: 2,
+            kind: "activity.tick",
+            activityId: "act-live",
+            at: "2026-01-01T00:00:02Z",
+            submissionId: null,
+            reason: "x".repeat(120),
+          },
+        ],
+        nextSeq: 2,
+        snapshotTail: 2,
+        hasMore: false,
+        timedOut: false,
+        terminated: false,
+        reason: null,
+      }),
     } as unknown as ReadOnlyL1Client;
 
     const svc2 = new SystemConsoleL1Service({
@@ -944,26 +992,23 @@ describe("SystemConsoleL1Service", { tags: ["unit"] }, () => {
     if (resTrunc.action === "wait" && resTrunc.available) {
       expect(resTrunc.events.length).toBe(1);
       expect(resTrunc.hasMore).toBe(true);
+      expect(resTrunc.nextSeq).toBe(1);
+      expect(resTrunc.gapDetected).toBe(false);
     }
 
-    // Timeout path
+    // Timeout path via activityWait RPC
     const hangingClient = {
       ...liveClient,
-      openEvents: vi
-        .fn()
-        .mockImplementation(({ signal }: { signal?: AbortSignal }) =>
-          Promise.resolve({
-            bytes: (async function* () {
-              await new Promise<void>((_, reject) => {
-                signal?.addEventListener("abort", () => {
-                  reject(new Error("aborted"));
-                });
-              });
-              yield new Uint8Array();
-            })(),
-            cancel: vi.fn(),
-          }),
-        ),
+      activityWait: vi.fn().mockResolvedValue({
+        activityId: "act-live",
+        events: [],
+        nextSeq: 0,
+        snapshotTail: 0,
+        hasMore: false,
+        timedOut: true,
+        terminated: false,
+        reason: null,
+      }),
     } as unknown as ReadOnlyL1Client;
 
     const svc3 = new SystemConsoleL1Service({
@@ -1154,45 +1199,28 @@ describe("SystemConsoleL1Service", { tags: ["unit"] }, () => {
     expect(diagnostics.length).toBeGreaterThan(0);
     expect(tracker.snapshot().lastCursor).toBe("8");
 
-    // 2. activities wait: 20-event cap + non-numeric id + empty data + afterSeq > 0 + 404 NOT_FOUND
+    // 2. activities wait: 20-event cap + afterSeq > 0 + 404 NOT_FOUND
     const ac2 = new AbortController();
     const waitClient = {
       activityInspect: vi
         .fn()
-        .mockResolvedValueOnce({
-          activity: {
-            activityId: "act-20",
-            appCid: "bafy",
-            targetId: null,
-            lifecycle: "active",
-            processState: "running",
-            linkState: "attached",
-            operationState: "idle",
-            attachmentCount: 0,
-            activeRun: null,
-            createdAt: "2026-01-01T00:00:00Z",
-            detachedSince: null,
-            lastInteractionAt: null,
-            updatedAt: "2026-01-01T00:00:00Z",
-          },
-          attachments: [],
-          targetRef: null,
-          targetResolution: null,
-          checkpointCid: null,
-          savedCid: null,
-          retention: null,
-        })
         .mockRejectedValueOnce(new HostApiError("NOT_FOUND", "gone", 404)),
-      openEvents: vi.fn().mockResolvedValue({
-        bytes: (async function* () {
-          await Promise.resolve();
-          let chunk = "";
-          for (let i = 0; i < 22; i++) {
-            chunk += `id: ${i === 0 ? "not-a-num" : String(10 + i)}\nevent: tick\ndata:${i === 1 ? "" : "x"}\n\n`;
-          }
-          yield enc.encode(chunk);
-        })(),
-        cancel: vi.fn(),
+      activityWait: vi.fn().mockResolvedValue({
+        activityId: "act-20",
+        events: Array.from({ length: 22 }, (_, i) => ({
+          seq: 6 + i,
+          kind: "activity.tick",
+          activityId: "act-20",
+          at: "2026-01-01T00:00:01Z",
+          submissionId: null,
+          reason: i === 1 ? null : "x",
+        })),
+        nextSeq: 27,
+        snapshotTail: 27,
+        hasMore: false,
+        timedOut: false,
+        terminated: false,
+        reason: null,
       }),
     } as unknown as ReadOnlyL1Client;
 
@@ -1654,7 +1682,7 @@ describe("SystemConsoleL1Service", { tags: ["unit"] }, () => {
       },
       activeGrant: null,
     });
-    mocks.openEvents
+    mocks.activityWait
       .mockRejectedValueOnce(
         new HostApiError("NOT_FOUND", "gone during wait", 404),
       )
@@ -1703,16 +1731,33 @@ describe("SystemConsoleL1Service", { tags: ["unit"] }, () => {
     });
     expect(waitErr.available).toBe(false);
 
-    // 4. activities wait: maxBytes cap, missing event/empty data, timeout abort, caller abort, non-abort stream throw
-    const encWait = new TextEncoder();
-    mocks.openEvents.mockResolvedValueOnce({
-      bytes: (async function* () {
-        await Promise.resolve();
-        yield encWait.encode(
-          "data:\n\ndata: second-event-exceeding-small-budget\n\n",
-        );
-      })(),
-      cancel: vi.fn(),
+    // 4. activities wait: maxBytes cap, missing kind/empty reason, timeout abort, caller abort, gap detection
+    mocks.activityWait.mockResolvedValueOnce({
+      activityId: "act-1",
+      events: [
+        {
+          seq: 1,
+          kind: "",
+          activityId: "act-1",
+          at: "2026-01-01T00:00:01Z",
+          submissionId: null,
+          reason: "",
+        },
+        {
+          seq: 2,
+          kind: "activity.tick",
+          activityId: "act-1",
+          at: "2026-01-01T00:00:02Z",
+          submissionId: null,
+          reason: "second-event-exceeding-small-budget-".repeat(4),
+        },
+      ],
+      nextSeq: 2,
+      snapshotTail: 2,
+      hasMore: false,
+      timedOut: false,
+      terminated: false,
+      reason: null,
     });
     const waitMaxBytes = await svc.activities({
       action: "wait",
@@ -1725,26 +1770,19 @@ describe("SystemConsoleL1Service", { tags: ["unit"] }, () => {
       expect(waitMaxBytes.events[0]?.kind).toBe("event");
       expect(waitMaxBytes.events[0]?.reason).toBeNull();
       expect(waitMaxBytes.hasMore).toBe(true);
+      expect(waitMaxBytes.gapDetected).toBe(false);
     }
 
-    mocks.openEvents.mockImplementationOnce(
-      ({ signal }: { signal?: AbortSignal }) =>
-        Promise.resolve({
-          bytes: (async function* () {
-            await new Promise<void>((_, reject) => {
-              signal?.addEventListener(
-                "abort",
-                () => {
-                  reject(new Error("timeout abort"));
-                },
-                {
-                  once: true,
-                },
-              );
-            });
-            yield encWait.encode("");
-          })(),
-          cancel: vi.fn(),
+    mocks.activityWait.mockImplementationOnce(
+      (_params, opts) =>
+        new Promise<never>((_, reject) => {
+          opts?.signal?.addEventListener(
+            "abort",
+            () => {
+              reject(new Error("timeout abort"));
+            },
+            { once: true },
+          );
         }),
     );
     const waitTimeout = await svc.activities({
@@ -1756,50 +1794,328 @@ describe("SystemConsoleL1Service", { tags: ["unit"] }, () => {
     if (waitTimeout.action === "wait" && waitTimeout.available) {
       expect(waitTimeout.timedOut).toBe(true);
       expect(waitTimeout.events).toEqual([]);
+      expect(waitTimeout.gapDetected).toBe(false);
     }
 
     const callerAc = new AbortController();
-    mocks.openEvents.mockImplementationOnce(
-      ({ signal }: { signal?: AbortSignal }) =>
-        Promise.resolve({
-          bytes: (async function* () {
-            callerAc.abort();
-            await new Promise<void>((_, reject) => {
-              if (signal?.aborted) {
-                reject(new Error("caller aborted"));
-                return;
-              }
-              signal?.addEventListener(
-                "abort",
-                () => {
-                  reject(new Error("caller aborted"));
-                },
-                {
-                  once: true,
-                },
-              );
-            });
-            yield encWait.encode("");
-          })(),
-          cancel: vi.fn(),
+    mocks.activityWait.mockImplementationOnce(
+      (_params, opts) =>
+        new Promise<never>((_, reject) => {
+          callerAc.abort();
+          if (opts?.signal?.aborted) {
+            reject(new Error("caller aborted"));
+            return;
+          }
+          opts?.signal?.addEventListener(
+            "abort",
+            () => {
+              reject(new Error("caller aborted"));
+            },
+            { once: true },
+          );
         }),
     );
     await expect(
       svc.activities({ action: "wait", activityId: "act-1" }, callerAc.signal),
     ).rejects.toThrow("Operation was cancelled.");
 
-    mocks.openEvents.mockResolvedValueOnce({
-      bytes: (async function* () {
-        await Promise.resolve();
-        yield encWait.encode("id: 1\nevent: tick\ndata: ok\n\n");
-        throw new Error("stream mid-read boom");
-      })(),
-      cancel: vi.fn(),
-    });
+    mocks.activityWait.mockRejectedValueOnce(new Error("rpc mid-call boom"));
     const waitStreamErr = await svc.activities({
       action: "wait",
       activityId: "act-1",
     });
     expect(waitStreamErr.available).toBe(false);
+  });
+
+  it("WI99: uses public activityWait RPC with resume, snapshotTail, gap detection (INVALID_CURSOR and seq jump), and terminal stop", async () => {
+    const { client, mocks } = createMockL1Client();
+    const kernelClient = {
+      kernel: { inspect: vi.fn().mockResolvedValue({ headCid: "bafyhead" }) },
+      content: { list: vi.fn().mockResolvedValue({ entries: [] }) },
+    } as unknown as KernelClient;
+    const ac = new AbortController();
+    const svc = new SystemConsoleL1Service({
+      kernelClient,
+      l1Client: client,
+      l1Events: new L1EventTracker({ available: true, signal: ac.signal }),
+      signal: ac.signal,
+    });
+
+    // 1. Resume with afterSeq + snapshotTail passed through to activityWait (never openEvents)
+    mocks.openEvents.mockClear();
+    mocks.activityWait.mockResolvedValueOnce({
+      activityId: "act-1",
+      events: [
+        {
+          seq: 6,
+          kind: "activity.note_updated",
+          activityId: "act-1",
+          at: "2026-01-01T00:00:06Z",
+          submissionId: null,
+          reason: "Bearer secret_token_12345 updated",
+        },
+      ],
+      nextSeq: 6,
+      snapshotTail: 8,
+      hasMore: true,
+      timedOut: false,
+      terminated: false,
+      reason: null,
+    });
+    const res1 = await svc.activities({
+      action: "wait",
+      activityId: "act-1",
+      afterSeq: 5,
+      snapshotTail: 8,
+      timeoutMs: 1500,
+    });
+    expect(mocks.openEvents).not.toHaveBeenCalled();
+    expect(mocks.activityWait).toHaveBeenCalledWith(
+      {
+        activityId: "act-1",
+        afterSeq: 5,
+        snapshotTail: 8,
+        timeoutMs: 1500,
+        maxBytes: 16384,
+      },
+      expect.objectContaining({ signal: expect.any(AbortSignal) as unknown }),
+    );
+    expect(res1.available).toBe(true);
+    if (res1.action === "wait" && res1.available) {
+      expect(res1.nextSeq).toBe(6);
+      expect(res1.snapshotTail).toBe(8);
+      expect(res1.hasMore).toBe(true);
+      expect(res1.gapDetected).toBe(false);
+      expect(res1.events[0]?.reason).toBe("Bearer [REDACTED] updated");
+    }
+
+    // 2. Seq-jump gap detection: requested afterSeq=5, first event seq=9 -> gapDetected=true
+    mocks.activityWait.mockResolvedValueOnce({
+      activityId: "act-1",
+      events: [
+        {
+          seq: 9,
+          kind: "activity.updated",
+          activityId: "act-1",
+          at: "2026-01-01T00:00:09Z",
+          submissionId: null,
+          reason: "jumped",
+        },
+      ],
+      nextSeq: 9,
+      snapshotTail: 9,
+      hasMore: false,
+      timedOut: false,
+      terminated: false,
+      reason: null,
+    });
+    const resSeqGap = await svc.activities({
+      action: "wait",
+      activityId: "act-1",
+      afterSeq: 5,
+    });
+    expect(resSeqGap.available).toBe(true);
+    if (resSeqGap.action === "wait" && resSeqGap.available) {
+      expect(resSeqGap.gapDetected).toBe(true);
+      expect(resSeqGap.nextSeq).toBe(9);
+    }
+
+    // 3. INVALID_CURSOR from Host -> gapDetected=true and cursor reset to 0
+    mocks.activityWait.mockRejectedValueOnce(
+      new HostApiError("INVALID_CURSOR", "cursor behind ring buffer", 400),
+    );
+    const resCursorGap = await svc.activities({
+      action: "wait",
+      activityId: "act-1",
+      afterSeq: 2,
+    });
+    expect(resCursorGap.available).toBe(true);
+    if (resCursorGap.action === "wait" && resCursorGap.available) {
+      expect(resCursorGap.gapDetected).toBe(true);
+      expect(resCursorGap.nextSeq).toBe(0);
+      expect(resCursorGap.snapshotTail).toBe(0);
+      expect(resCursorGap.events).toEqual([]);
+      expect(resCursorGap.reason).toContain("cursor behind ring buffer");
+    }
+
+    // 4. createReadOnlyL1Client sends POST /v1/activities/wait over local IPC
+    const seenRequests: Array<{
+      method: string | undefined;
+      url: string | undefined;
+      body: string;
+    }> = [];
+    const waitServer = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        seenRequests.push({
+          method: req.method,
+          url: req.url,
+          body: Buffer.concat(chunks).toString("utf8"),
+        });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            activityId: "act-fb",
+            events: [],
+            nextSeq: 3,
+            snapshotTail: 3,
+            hasMore: false,
+            timedOut: true,
+            terminated: false,
+            reason: null,
+          }),
+        );
+      });
+    });
+    const waitIpcPath =
+      process.platform === "win32"
+        ? `\\\\.\\pipe\\ipab-console-l1-wait-${randomUUID()}`
+        : path.join(os.tmpdir(), `ipab-console-l1-wait-${randomUUID()}.sock`);
+    await new Promise<void>((resolve) =>
+      waitServer.listen(waitIpcPath, resolve),
+    );
+    try {
+      const ipcClient = createReadOnlyL1Client(waitIpcPath);
+      const rawWait = await ipcClient.activityWait(
+        {
+          activityId: "act-fb",
+          afterSeq: 2,
+          snapshotTail: 3,
+          timeoutMs: 500,
+        },
+        { signal: ac.signal },
+      );
+      expect(seenRequests).toHaveLength(1);
+      expect(seenRequests[0]?.method).toBe("POST");
+      expect(seenRequests[0]?.url).toBe("/v1/activities/wait");
+      expect(JSON.parse(seenRequests[0]?.body ?? "{}")).toEqual({
+        activityId: "act-fb",
+        afterSeq: 2,
+        snapshotTail: 3,
+        timeoutMs: 500,
+      });
+      expect(rawWait.nextSeq).toBe(3);
+    } finally {
+      await new Promise<void>((resolve) => {
+        waitServer.close(() => {
+          resolve();
+        });
+      });
+    }
+  });
+
+  it("WI102: projects gateway lastSuccessAt and remote member connection status with redaction", async () => {
+    const { client, mocks } = createMockL1Client();
+    mocks.hostStatus.mockResolvedValueOnce({
+      deviceId: "dev-1",
+      workbenchRunId: "wb-1",
+      stateHash: "hash-abc",
+      trustUnavailable: false,
+      shutdownFence: false,
+      watchdog: {
+        state: "running",
+        pid: 9999,
+        restartCount: 0,
+        shutdownFence: false,
+      },
+      kernel: {
+        abiVersion: "1.0.0",
+        implementation: { name: "ipab-kernel", version: "0.3.0" },
+      },
+      gateway: {
+        enabled: true,
+        state: "running",
+        listening: true,
+        reason: null,
+        endpoint: "https://user:pass@gw.example.com:8443?token=secret",
+        lastSuccessAt: "2026-01-01T00:05:00Z",
+        members: [
+          {
+            deviceId: "peer-b",
+            authorized: true,
+            connected: false,
+            activeConnections: 0,
+            activeStreams: 0,
+            lastSuccessAt: "2026-01-01T00:04:00Z",
+          },
+          {
+            deviceId: "peer-a",
+            authorized: true,
+            connected: true,
+            activeConnections: 2,
+            activeStreams: 5,
+            lastSuccessAt: "2026-01-01T00:05:00Z",
+          },
+        ],
+      },
+    });
+    const kernelClient = {
+      kernel: { inspect: vi.fn().mockResolvedValue({ headCid: "bafyhead" }) },
+      content: { list: vi.fn().mockResolvedValue({ entries: [] }) },
+    } as unknown as KernelClient;
+    const ac = new AbortController();
+    const svc = new SystemConsoleL1Service({
+      kernelClient,
+      l1Client: client,
+      l1Events: new L1EventTracker({ available: true, signal: ac.signal }),
+      signal: ac.signal,
+    });
+
+    const ov = await svc.hostStatus();
+    expect(ov.available).toBe(true);
+    if (!ov.available) {
+      throw new Error("expected available hostStatus");
+    }
+    expect(ov.gateway.lastSuccessAt).toBe("2026-01-01T00:05:00Z");
+    expect(ov.gateway.membersAvailable).toBe(true);
+    expect(ov.gateway.members.map((m) => m.deviceId)).toEqual([
+      "peer-a",
+      "peer-b",
+    ]);
+    expect(ov.gateway.members[0]).toEqual({
+      deviceId: "peer-a",
+      authorized: true,
+      connected: true,
+      activeConnections: 2,
+      activeStreams: 5,
+      lastSuccessAt: "2026-01-01T00:05:00Z",
+    });
+    expect(ov.gateway.endpoint).not.toContain("pass");
+    expect(ov.gateway.endpoint).not.toContain("secret");
+
+    // Legacy Host without members array marks membersAvailable=false
+    mocks.hostStatus.mockResolvedValueOnce({
+      deviceId: "dev-legacy",
+      workbenchRunId: "wb-legacy",
+      stateHash: "hash-legacy",
+      trustUnavailable: false,
+      shutdownFence: false,
+      watchdog: {
+        state: "running",
+        pid: 8888,
+        restartCount: 0,
+        shutdownFence: false,
+      },
+      kernel: {
+        abiVersion: "1.0.0",
+        implementation: { name: "ipab-kernel", version: "0.2.0" },
+      },
+      gateway: {
+        enabled: true,
+        state: "running",
+        listening: true,
+        reason: null,
+        endpoint: "http://127.0.0.1:8080",
+      },
+    });
+    const ovLegacy = await svc.hostStatus();
+    expect(ovLegacy.available).toBe(true);
+    if (!ovLegacy.available) {
+      throw new Error("expected available legacy hostStatus");
+    }
+    expect(ovLegacy.gateway.membersAvailable).toBe(false);
+    expect(ovLegacy.gateway.members).toEqual([]);
+    expect(ovLegacy.gateway.lastSuccessAt).toBeNull();
   });
 });
