@@ -7,8 +7,10 @@ repository.
 
 - Do not reference `ipab` core source paths across repositories.
 - All official bundles target `ipab-kernel` (ABI 1.0.0) via `@ipab/app-sdk`
-  (`runApp`) and `@ipab/kernel-client` (`createKernelClient`) with explicit
-  `ipab.yaml` capability grants (`kernel_scopes` / `kernel_endpoints`).
+  (`runApp`) and `@ipab/kernel-client` (`createKernelClient`). App execution
+  authorization is governed by the IPAB 0.3.0 L0 binary Trust / Untrust model
+  (`ipab trust approve` / `ipab trust revoke`) rather than per-app manifest
+  scope declarations.
 - Use `pnpm check` for daily static checks, builds, lint and unit/mock +
   `ipab-kernel` E2E tests, and `pnpm check-release` for full >=90% coverage
   verification.

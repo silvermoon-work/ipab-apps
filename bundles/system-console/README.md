@@ -9,12 +9,11 @@ Roster**.
 - **Kernel-native runtime**: built on `@ipab/app-sdk` (`runApp`) and
   `@ipab/kernel-client` (`createKernelClient`) over the Kernel's MCP transport.
   No legacy `ipab.mcp` channel or standalone loopback HTTP server is used.
-- **Explicit least-privilege grants**: `ipab.yaml` declares
-  `kernel_scopes: [read]` and the exact `kernel_endpoints` allowlist required
-  for overview, SSE events, content inspection, sessions/logs, and trust/roster
-  queries. All operations are strictly read-only.
-- **Singleton**: `ipab.yaml` declares `session: { singleton: true }` so the
-  Kernel reuses the active Console session for the same App CID.
+- **Read-only observability & Trust model**: all MCP tools are strictly
+  read-only (overview, SSE events, content inspection, sessions/logs, and
+  trust/roster queries). Execution authorization is governed by the IPAB 0.3.0
+  L0 binary Trust / Untrust model (`ipab trust approve` / `ipab trust revoke`),
+  not per-app manifest scope or endpoint declarations.
 - **Live & resilient UI**: renders as an MCP Apps view (`ui://ipab/console`),
   combining SSE event tracking (`/v1/events`) with polling fallback and explicit
   availability banners when optional Kernel surfaces are not installed.
