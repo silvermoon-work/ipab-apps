@@ -13,6 +13,7 @@ catalog:
   "@ipab/app-sdk": 0.2.0-rc.0
   "@ipab/bundle": 0.2.0
   "@ipab/bundle-builder": 0.2.0
+  "@ipab/host-client": 0.3.0-rc.0
   "@ipld/car": 5.4.6
   "@ipab/kernel": 0.3.1-rc.0
   "@ipab/kernel-client": 0.3.0
@@ -53,6 +54,7 @@ minimumReleaseAgeExclude:
   - "@ipab/app-sdk@0.2.0-rc.0"
   - "@ipab/bundle@0.2.0"
   - "@ipab/bundle-builder@0.2.0"
+  - "@ipab/host-client@0.3.0-rc.0"
   - "@ipab/ipfs-store@0.2.0"
   - "@ipab/kernel@0.3.1-rc.0"
   - "@ipab/kernel-client@0.3.0"

@@ -34,8 +34,34 @@ export const DEFAULT_LOG_READ_LIMIT = 8_192;
 export const MAX_LOG_READ_LIMIT = 16_384;
 export const DEFAULT_TRUST_LIST_LIMIT = 20;
 export const MAX_TRUST_LIST_LIMIT = 25;
+export const DEFAULT_L1_LIST_LIMIT = 25;
+export const MAX_L1_LIST_LIMIT = 50;
+export const DEFAULT_NOTE_HISTORY_LIMIT = 20;
+export const MAX_NOTE_HISTORY_LIMIT = 50;
+export const DEFAULT_APPS_BINDINGS_LIMIT = 50;
+export const MAX_APPS_BINDINGS_LIMIT = 100;
+export const MAX_ACTIVITY_WAIT_TIMEOUT_MS = 5_000;
+export const DEFAULT_ACTIVITY_WAIT_TIMEOUT_MS = 2_500;
+export const MAX_ACTIVITY_WAIT_BYTES = 16_384;
 
-export type ConsoleTabId = "kernel" | "content" | "sessions" | "trust";
+export type ConsoleTabId =
+  | "kernel"
+  | "content"
+  | "sessions"
+  | "trust"
+  | "services"
+  | "activities"
+  | "apps"
+  | "gateway";
+
+export type ModuleStatus =
+  "loading" | "ready" | "empty" | "unavailable" | "stale";
+
+export interface ModuleState {
+  readonly status: ModuleStatus;
+  readonly reason: string | null;
+  readonly updatedAt: string | null;
+}
 
 export type ConsoleErrorCode =
   | "KERNEL_UNAVAILABLE"
@@ -189,6 +215,112 @@ export const trustOverviewInputSchema = z.discriminatedUnion("action", [
 
 export type TrustOverviewRequest = z.infer<typeof trustOverviewInputSchema>;
 
+export const l1HostStatusInputSchema = z.object({}).strict();
+
+export const l1ServicesInputSchema = z.discriminatedUnion("action", [
+  z
+    .object({
+      action: z.literal("list"),
+      offset: z.number().int().min(0).optional(),
+      limit: z.number().int().min(1).max(MAX_L1_LIST_LIMIT).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("inspect"),
+      serviceId: nonEmptyIdSchema,
+    })
+    .strict(),
+]);
+
+export type L1ServicesRequest = z.infer<typeof l1ServicesInputSchema>;
+
+export const l1ActivitiesInputSchema = z.discriminatedUnion("action", [
+  z
+    .object({
+      action: z.literal("list"),
+      offset: z.number().int().min(0).optional(),
+      limit: z.number().int().min(1).max(MAX_L1_LIST_LIMIT).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("inspect"),
+      activityId: nonEmptyIdSchema,
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("read_logs"),
+      activityId: nonEmptyIdSchema,
+      offset: u64StringSchema.nullable().optional(),
+      limit: z.number().int().min(1).max(MAX_LOG_READ_LIMIT).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("note_history"),
+      activityId: nonEmptyIdSchema,
+      offset: z.number().int().min(0).optional(),
+      limit: z.number().int().min(1).max(MAX_NOTE_HISTORY_LIMIT).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("wait"),
+      activityId: nonEmptyIdSchema,
+      afterSeq: z.number().int().min(0).optional(),
+      timeoutMs: z
+        .number()
+        .int()
+        .min(0)
+        .max(MAX_ACTIVITY_WAIT_TIMEOUT_MS)
+        .optional(),
+      maxBytes: z
+        .number()
+        .int()
+        .min(256)
+        .max(MAX_ACTIVITY_WAIT_BYTES)
+        .optional(),
+    })
+    .strict(),
+]);
+
+export type L1ActivitiesRequest = z.infer<typeof l1ActivitiesInputSchema>;
+
+export const l1AppsBindingsInputSchema = z
+  .object({
+    root: nonEmptyIdSchema.nullable().optional(),
+    appsOffset: z.number().int().min(0).optional(),
+    appsLimit: z.number().int().min(1).max(MAX_APPS_BINDINGS_LIMIT).optional(),
+    bindingsOffset: z.number().int().min(0).optional(),
+    bindingsLimit: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_APPS_BINDINGS_LIMIT)
+      .optional(),
+  })
+  .strict();
+
+export type L1AppsBindingsRequest = z.infer<typeof l1AppsBindingsInputSchema>;
+
+export type L1EventMode = "sse" | "polling" | "unavailable";
+
+export interface L1EventsState {
+  readonly available: boolean;
+  readonly mode: L1EventMode;
+  readonly version: number;
+  readonly connected: boolean;
+  readonly stale: boolean;
+  readonly servicesVersion: number;
+  readonly activitiesVersion: number;
+  readonly gatewayVersion: number;
+  readonly lastCursor: Cursor | null;
+  readonly lastEventAt: string | null;
+  readonly lastError: string | null;
+}
+
 export interface ConsoleEventsState {
   readonly version: number;
   readonly connected: boolean;
@@ -198,6 +330,7 @@ export interface ConsoleEventsState {
   readonly trustVersion: number;
   readonly lastCursor: Cursor | null;
   readonly lastError: string | null;
+  readonly l1?: L1EventsState;
 }
 
 export interface KernelOverviewResponse {
@@ -366,6 +499,318 @@ export interface UiAssetChunkResponse {
   readonly dataBase64: string;
 }
 
+export interface L1RunSummaryDto {
+  readonly runId: string;
+  readonly status: string;
+  readonly sessionId: string | null;
+  readonly exitKind: string | null;
+  readonly exitCode: number | null;
+  readonly exitSignal: number | null;
+  readonly startedAt: string | null;
+  readonly endedAt: string | null;
+}
+
+export interface L1GrantSummaryDto {
+  readonly grantId: string;
+  readonly active: boolean;
+  readonly approvedEpoch: string;
+  readonly revokedReason: string | null;
+  readonly createdAt: string;
+}
+
+export interface L1ServiceSummaryDto {
+  readonly serviceId: string;
+  readonly appCid: string;
+  readonly enabled: boolean;
+  readonly desired: string;
+  readonly authorized: boolean;
+  readonly runtimeStatus: string;
+  readonly consecutiveFailures: number;
+  readonly totalRestarts: number;
+  readonly nextRetryAt: string | null;
+  readonly lastError: string | null;
+  readonly lastErrorTruncated: boolean;
+  readonly activeRun: L1RunSummaryDto | null;
+  readonly updatedAt: string;
+}
+
+export interface L1ServiceDetailDto extends L1ServiceSummaryDto {
+  readonly configRevision: number;
+  readonly restartPolicy: string;
+  readonly contractVersion: string;
+  readonly argvTemplate: readonly string[];
+  readonly runGeneration: number;
+  readonly failureWindowStartedAt: string | null;
+  readonly activeGrant: L1GrantSummaryDto | null;
+}
+
+export type L1ServicesResponse =
+  | {
+      readonly action: "list";
+      readonly available: true;
+      readonly services: readonly L1ServiceSummaryDto[];
+      readonly total: number;
+      readonly offset: number;
+      readonly limit: number;
+      readonly hasMore: boolean;
+      readonly checkedAt: string;
+    }
+  | {
+      readonly action: "list";
+      readonly available: false;
+      readonly reason: string;
+      readonly checkedAt: string;
+    }
+  | {
+      readonly action: "inspect";
+      readonly available: true;
+      readonly service: L1ServiceDetailDto;
+      readonly checkedAt: string;
+    }
+  | {
+      readonly action: "inspect";
+      readonly available: false;
+      readonly serviceId: string;
+      readonly reason: string;
+      readonly checkedAt: string;
+    };
+
+export interface L1AttachmentSummaryDto {
+  readonly attachmentId: string;
+  readonly participantId: string;
+  readonly expiresAt: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface L1NoteCurrentDto {
+  readonly activityId: string;
+  readonly version: number;
+  readonly text: string | null;
+  readonly textTruncated: boolean;
+  readonly author: string | null;
+  readonly operationId: string | null;
+  readonly updatedAt: string | null;
+}
+
+export interface L1NoteHistoryEntryDto {
+  readonly version: number;
+  readonly text: string | null;
+  readonly textTruncated: boolean;
+  readonly author: string;
+  readonly operationId: string;
+  readonly createdAt: string;
+}
+
+export interface L1ActivitySummaryDto {
+  readonly activityId: string;
+  readonly appCid: string;
+  readonly targetId: string | null;
+  readonly lifecycle: string;
+  readonly processState: string;
+  readonly linkState: string;
+  readonly operationState: string;
+  readonly attachmentCount: number;
+  readonly activeRunStatus: string | null;
+  readonly sessionId: string | null;
+  readonly detachedSince: string | null;
+  readonly lastInteractionAt: string;
+  readonly updatedAt: string;
+}
+
+export interface L1ActivityDetailDto extends L1ActivitySummaryDto {
+  readonly createdAt: string;
+  readonly activeRun: L1RunSummaryDto | null;
+  readonly attachments: readonly L1AttachmentSummaryDto[];
+  readonly note: L1NoteCurrentDto;
+  readonly noteAvailable: boolean;
+  readonly noteError: string | null;
+}
+
+export interface L1ActivityEventSummaryDto {
+  readonly seq: number;
+  readonly kind: string;
+  readonly at: string;
+  readonly reason: string | null;
+  readonly submissionId: string | null;
+}
+
+export type L1ActivitiesResponse =
+  | {
+      readonly action: "list";
+      readonly available: true;
+      readonly activities: readonly L1ActivitySummaryDto[];
+      readonly total: number;
+      readonly offset: number;
+      readonly limit: number;
+      readonly hasMore: boolean;
+      readonly checkedAt: string;
+    }
+  | {
+      readonly action: "list";
+      readonly available: false;
+      readonly reason: string;
+      readonly checkedAt: string;
+    }
+  | {
+      readonly action: "inspect";
+      readonly available: true;
+      readonly activity: L1ActivityDetailDto;
+      readonly checkedAt: string;
+    }
+  | {
+      readonly action: "inspect";
+      readonly available: false;
+      readonly activityId: string;
+      readonly reason: string;
+      readonly checkedAt: string;
+    }
+  | {
+      readonly action: "read_logs";
+      readonly available: true;
+      readonly activityId: string;
+      readonly first: U64;
+      readonly next: U64;
+      readonly end: U64;
+      readonly text: string;
+      readonly byteLength: number;
+      readonly gapDetected: boolean;
+      readonly hasMore: boolean;
+      readonly checkedAt: string;
+    }
+  | {
+      readonly action: "read_logs";
+      readonly available: false;
+      readonly activityId: string;
+      readonly reason: string;
+      readonly checkedAt: string;
+    }
+  | {
+      readonly action: "note_history";
+      readonly available: true;
+      readonly activityId: string;
+      readonly entries: readonly L1NoteHistoryEntryDto[];
+      readonly total: number;
+      readonly offset: number;
+      readonly limit: number;
+      readonly hasMore: boolean;
+      readonly checkedAt: string;
+    }
+  | {
+      readonly action: "note_history";
+      readonly available: false;
+      readonly activityId: string;
+      readonly reason: string;
+      readonly checkedAt: string;
+    }
+  | {
+      readonly action: "wait";
+      readonly available: true;
+      readonly activityId: string;
+      readonly events: readonly L1ActivityEventSummaryDto[];
+      readonly nextSeq: number;
+      readonly snapshotTail: number;
+      readonly hasMore: boolean;
+      readonly timedOut: boolean;
+      readonly terminated: boolean;
+      readonly reason: string | null;
+      readonly checkedAt: string;
+    }
+  | {
+      readonly action: "wait";
+      readonly available: false;
+      readonly activityId: string;
+      readonly reason: string;
+      readonly checkedAt: string;
+    };
+
+export type AppEntryStatus = "ok" | "mismatch";
+export type BindingMatchStatus = "matched" | "unregistered" | "mismatch";
+
+export interface RegisteredAppDto {
+  readonly name: string;
+  readonly path: string;
+  readonly cid: Cid;
+  readonly kind: string;
+  readonly status: AppEntryStatus;
+  readonly issue: string | null;
+}
+
+export interface SchemaBindingDto {
+  readonly schema: string;
+  readonly path: string;
+  readonly targetCid: Cid;
+  readonly kind: string;
+  readonly matchedAliases: readonly string[];
+  readonly status: BindingMatchStatus;
+  readonly issue: string | null;
+}
+
+export interface FallbackBindingDto {
+  readonly present: boolean;
+  readonly path: string;
+  readonly targetCid: Cid | null;
+  readonly kind: string | null;
+  readonly matchedAliases: readonly string[];
+  readonly status: BindingMatchStatus | "unset";
+  readonly issue: string | null;
+}
+
+export interface L1AppsBindingsResponse {
+  readonly headCid: Cid;
+  readonly apps: readonly RegisteredAppDto[];
+  readonly totalApps: number;
+  readonly appsOffset: number;
+  readonly appsLimit: number;
+  readonly appsHasMore: boolean;
+  readonly bindings: readonly SchemaBindingDto[];
+  readonly totalBindings: number;
+  readonly bindingsOffset: number;
+  readonly bindingsLimit: number;
+  readonly bindingsHasMore: boolean;
+  readonly fallback: FallbackBindingDto;
+  readonly truncatedScan: boolean;
+  readonly checkedAt: string;
+}
+
+export interface L1WatchdogStatusDto {
+  readonly state: string;
+  readonly pid: number | null;
+  readonly restartCount: number;
+  readonly shutdownFence: boolean;
+  readonly kernelReachable: boolean;
+  readonly kernelVersion: string | null;
+  readonly kernelBoot: string | null;
+}
+
+export interface L1GatewayStatusDto {
+  readonly enabled: boolean | null;
+  readonly state: string;
+  readonly listening: boolean;
+  readonly reason: string | null;
+  readonly endpoint: string | null;
+}
+
+export type L1HostStatusResponseDto =
+  | {
+      readonly available: true;
+      readonly deviceId: string;
+      readonly workbenchRunId: string;
+      readonly stateHash: string;
+      readonly trustUnavailable: boolean;
+      readonly shutdownFence: boolean;
+      readonly watchdog: L1WatchdogStatusDto;
+      readonly gateway: L1GatewayStatusDto;
+      readonly events: L1EventsState;
+      readonly checkedAt: string;
+    }
+  | {
+      readonly available: false;
+      readonly reason: string;
+      readonly events: L1EventsState;
+      readonly checkedAt: string;
+    };
+
 export interface ConsoleClientPort {
   kernelOverview(): Promise<KernelOverviewResponse>;
   events(): Promise<ConsoleEventsState>;
@@ -374,6 +819,12 @@ export interface ConsoleClientPort {
   sessionStop(request: SessionStopRequest): Promise<SessionActionResponse>;
   sessionKill(request: SessionKillRequest): Promise<SessionActionResponse>;
   trustOverview(request: TrustOverviewRequest): Promise<TrustOverviewResponse>;
+  l1HostStatus(): Promise<L1HostStatusResponseDto>;
+  l1Services(request: L1ServicesRequest): Promise<L1ServicesResponse>;
+  l1Activities(request: L1ActivitiesRequest): Promise<L1ActivitiesResponse>;
+  l1AppsBindings(
+    request?: L1AppsBindingsRequest,
+  ): Promise<L1AppsBindingsResponse>;
 }
 
 // eslint-disable-next-line no-control-regex -- Intentional control-character check.

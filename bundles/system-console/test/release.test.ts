@@ -35,6 +35,10 @@ describe(
               "session_kill",
               "trust_overview",
               "ui_asset_chunk",
+              "l1_host_status",
+              "l1_services",
+              "l1_activities",
+              "l1_apps_bindings",
             ]),
           );
 
@@ -244,6 +248,65 @@ describe(
             deviceId: overviewBody.info.deviceId,
           });
           expect(trustEval.isError).toBeFalsy();
+
+          // Verify resources/system-app.json manifest is packed in dist/app.car
+          const sysAppPreview = await session.callTool("content_browse", {
+            action: "preview",
+            root: appCid,
+            path: "/resources/system-app.json",
+          });
+          expect(sysAppPreview.isError).toBeFalsy();
+          const sysAppText = (
+            sysAppPreview.structuredContent as {
+              readonly preview: {
+                readonly kind: string;
+                readonly text?: string;
+              };
+            }
+          ).preview.text;
+          expect(sysAppText).toBeDefined();
+          expect(JSON.parse(sysAppText!)).toMatchObject({
+            format: 1,
+            name: "system-console",
+            kernelAbi: "^1.0.0",
+            bindings: [],
+          });
+
+          // Verify L1 tools degrade gracefully under L0-only kernelFixture
+          const l1Host = await session.callTool("l1_host_status", {});
+          expect(l1Host.isError).toBeFalsy();
+          expect(
+            Buffer.byteLength(JSON.stringify(l1Host), "utf8"),
+          ).toBeLessThanOrEqual(65_536);
+          expect(l1Host.structuredContent).toMatchObject({
+            available: false,
+          });
+
+          const l1Svcs = await session.callTool("l1_services", {
+            action: "list",
+          });
+          expect(l1Svcs.isError).toBeFalsy();
+          expect(l1Svcs.structuredContent).toMatchObject({
+            action: "list",
+            available: false,
+          });
+
+          const l1Acts = await session.callTool("l1_activities", {
+            action: "list",
+          });
+          expect(l1Acts.isError).toBeFalsy();
+          expect(l1Acts.structuredContent).toMatchObject({
+            action: "list",
+            available: false,
+          });
+
+          const l1Apps = await session.callTool("l1_apps_bindings", {});
+          expect(l1Apps.isError).toBeFalsy();
+          expect(l1Apps.structuredContent).toMatchObject({
+            apps: [],
+            bindings: [],
+            fallback: { status: "unset" },
+          });
 
           // Built-CAR browser bootstrap regression: execute unchanged bootstrap HTML
           // served by dist/app.car, hydrate all ui_asset_chunk parts over an MCP Apps

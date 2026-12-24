@@ -88,6 +88,10 @@ describe("mcp-view bridge", { tags: ["unit"] }, () => {
       confirmKill: true,
     });
     await client.trustOverview({ action: "inspect" });
+    await client.l1HostStatus();
+    await client.l1Services({ action: "list" });
+    await client.l1Activities({ action: "list" });
+    await client.l1AppsBindings();
 
     expect(callTool.mock.calls.map((c) => c[0] as string)).toEqual([
       "kernel_overview",
@@ -97,6 +101,10 @@ describe("mcp-view bridge", { tags: ["unit"] }, () => {
       "session_stop",
       "session_kill",
       "trust_overview",
+      "l1_host_status",
+      "l1_services",
+      "l1_activities",
+      "l1_apps_bindings",
     ]);
   });
 
