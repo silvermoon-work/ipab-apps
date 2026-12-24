@@ -111,6 +111,25 @@ describe(
           try {
             await session.initialize();
 
+            // Verify Agent-only write visibility contract over real ipab-kernel:
+            // update_page and save are model-only (denied to app/browser callers by IPAB host/bridge)
+            const toolsList = (await session.request("tools/list", {})) as {
+              tools: Array<{
+                name: string;
+                _meta?: { ui?: { visibility?: string[] } };
+              }>;
+            };
+            const visibilityOf = (toolName: string) =>
+              toolsList.tools.find((t) => t.name === toolName)?._meta?.ui
+                ?.visibility;
+            expect(visibilityOf("update_page")).toEqual(["model"]);
+            expect(visibilityOf("save")).toEqual(["model"]);
+            expect(visibilityOf("load_bundle")).toEqual(["model"]);
+            expect(visibilityOf("set_citations")).toEqual(["model"]);
+            expect(visibilityOf("session_state")).toContain("app");
+            expect(visibilityOf("read_page")).toContain("app");
+            expect(visibilityOf("search_wiki")).toContain("app");
+
             const stateRes = await session.callTool("session_state", {});
             expect(stateRes.isError).not.toBe(true);
             expect(

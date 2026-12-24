@@ -335,6 +335,24 @@ describe("editable-runtime", { tags: ["unit"] }, () => {
     await client.connect(ct);
 
     try {
+      const listed = await client.listTools();
+      const visibilityOf = (toolName: string) => {
+        const found = listed.tools.find((t) => t.name === toolName);
+        const ui = (
+          found?._meta as { ui?: { visibility?: string[] } } | undefined
+        )?.ui;
+        return ui?.visibility;
+      };
+      // Write tools are Agent-only (visibility: ["model"]); app callers are denied by the host
+      expect(visibilityOf("set_text")).toEqual(["model"]);
+      expect(visibilityOf("save")).toEqual(["model"]);
+      expect(visibilityOf("load_bundle")).toEqual(["model"]);
+      expect(visibilityOf("set_citations")).toEqual(["model"]);
+      // Read/view tools remain accessible to app callers (and model where applicable)
+      expect(visibilityOf("session_state")).toEqual(["app"]);
+      expect(visibilityOf("echo")).toEqual(["model", "app"]);
+      expect(visibilityOf("set_view_state")).toEqual(["model", "app"]);
+
       const qOk = await client.callTool({
         name: "echo",
         arguments: { prefix: "hi" },

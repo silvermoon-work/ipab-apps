@@ -785,7 +785,7 @@ export function createEditableViewerMcpServer<Model>(
         name,
         description: opDef.description,
         inputSchema: toToolInputSchema(opDef.input),
-        visibility: ["model", "app"],
+        visibility: ["model"],
         handler: async (input, context) => {
           try {
             const applied = await session.apply(name, input, context.signal);
@@ -812,7 +812,7 @@ export function createEditableViewerMcpServer<Model>(
       description:
         "Save current in-memory edits as a new immutable IPAB content Bundle CID.",
       inputSchema: emptyInputSchema,
-      visibility: ["model", "app"],
+      visibility: ["model"],
       handler: async (_input, context) => {
         try {
           const result = await session.save(context.signal);

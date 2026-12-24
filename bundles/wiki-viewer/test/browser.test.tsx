@@ -248,48 +248,28 @@ const wikiModel: WikiModel = {
 };
 
 describe("web/WikiApp", { tags: ["unit"] }, () => {
-  it("renders single-doc Markdown mode without sidebar, sanitizes links/images, and supports edit + save", async () => {
+  it("renders single-doc Markdown mode without browser write controls, sanitizes links/images, and refreshes on Agent update/save", async () => {
     const queryCalls: string[] = [];
+    let currentBody = singleModel.initialPage!.bodyContent;
+    let currentRevision = 0;
+
     const mock = createMockRuntime(singleModel, {
       query(name) {
         queryCalls.push(name);
-        if (name === "update_page") {
-          return Promise.resolve({
-            content: [{ type: "text", text: '{"ok":true}' }],
-            structuredContent: { ok: true },
-          });
-        }
-        if (name === "save") {
-          return Promise.resolve({
-            content: [{ type: "text", text: '{"status":"saved"}' }],
-            structuredContent: {
-              status: "saved",
-              bundleCid: "bafybeisavedcheckpoint123456",
-              revision: 1,
-            },
-          });
-        }
         if (name === "read_page") {
           return Promise.resolve({
             content: [{ type: "text", text: "{}" }],
             structuredContent: {
               ...singleModel.initialPage!,
-              revision: 1,
+              rawContent: currentBody,
+              bodyContent: currentBody,
+              revision: currentRevision,
             },
           });
         }
         return Promise.resolve({
           content: [{ type: "text", text: "{}" }],
-          structuredContent: {
-            model: {
-              ...singleModel,
-              dirty: name === "session_state" && !queryCalls.includes("save"),
-              revision: 1,
-              initialPage: singleModel.initialPage
-                ? { ...singleModel.initialPage, revision: 1 }
-                : null,
-            },
-          },
+          structuredContent: { model: singleModel },
         });
       },
     });
@@ -317,6 +297,15 @@ describe("web/WikiApp", { tags: ["unit"] }, () => {
       "[blocked]",
     );
 
+    // Agent-only writes: no Edit / Apply / Save buttons and no editor textarea in writable mode
+    const buttonLabels = Array.from(host.querySelectorAll("button")).map((b) =>
+      b.textContent.trim(),
+    );
+    expect(buttonLabels).not.toContain("Edit");
+    expect(buttonLabels).not.toContain("Apply");
+    expect(buttonLabels).not.toContain("Save");
+    expect(host.querySelector("textarea")).toBeNull();
+
     // Theme toggle
     const themeBtn = Array.from(host.querySelectorAll("button")).find((b) =>
       b.getAttribute("aria-label")?.includes("theme"),
@@ -328,45 +317,44 @@ describe("web/WikiApp", { tags: ["unit"] }, () => {
       "dark",
     );
 
-    // Enter edit mode, apply edit, and save
-    const editBtn = Array.from(host.querySelectorAll("button")).find(
-      (b) => b.textContent.trim() === "Edit",
-    );
-    expect(editBtn).toBeDefined();
-    act(() => {
-      editBtn?.click();
-    });
-    const textarea = host.querySelector("textarea");
-    expect(textarea).not.toBeNull();
-
-    const applyBtn = Array.from(host.querySelectorAll("button")).find(
-      (b) => b.textContent.trim() === "Apply",
-    );
+    // Simulate Agent update_page pushing a new dirty revision
+    const singleModelBase: WikiModel = { ...singleModel };
+    delete singleModelBase.initialPage;
+    currentRevision = 1;
+    currentBody = "# Standalone Doc\n\nUpdated by Agent.\n";
     await act(async () => {
-      applyBtn?.click();
-      await Promise.resolve();
-    });
-    expect(queryCalls).toContain("update_page");
-
-    act(() => {
       mock.emitState({
-        ...singleModel,
+        ...singleModelBase,
         revision: 1,
         dirty: true,
-        ...(singleModel.initialPage
-          ? { initialPage: { ...singleModel.initialPage, revision: 1 } }
-          : {}),
       });
-    });
-
-    const saveBtn = Array.from(host.querySelectorAll("button")).find(
-      (b) => b.textContent.trim() === "Save",
-    );
-    await act(async () => {
-      saveBtn?.click();
+      await Promise.resolve();
       await Promise.resolve();
     });
-    expect(queryCalls).toContain("save");
+
+    expect(queryCalls).toContain("read_page");
+    expect(queryCalls).not.toContain("update_page");
+    expect(queryCalls).not.toContain("save");
+    expect(host.textContent).toContain("Updated by Agent.");
+    expect(host.textContent).toContain("Unsaved");
+
+    // Simulate Agent save clearing dirty state without introducing browser Save controls
+    await act(async () => {
+      mock.emitState({
+        ...singleModelBase,
+        rootCid: "bafybeisavedcheckpoint123456",
+        revision: 1,
+        dirty: false,
+      });
+      await Promise.resolve();
+    });
+
+    expect(host.textContent).not.toContain("Unsaved");
+    expect(
+      Array.from(host.querySelectorAll("button")).map((b) =>
+        b.textContent.trim(),
+      ),
+    ).not.toContain("Save");
   });
 
   it("renders multi-page Wiki mode with sidebar, chunked page reassembly, navigation history, and search", async () => {
@@ -711,47 +699,12 @@ describe("web/WikiApp", { tags: ["unit"] }, () => {
       closeSearchBtn?.click();
     });
 
-    // Edit -> Apply error -> Cancel
-    const editBtn = Array.from(host.querySelectorAll("button")).find(
-      (b) => b.textContent.trim() === "Edit",
-    );
-    act(() => {
-      editBtn?.click();
-    });
-    const textarea = host.querySelector("textarea")!;
-    const taDesc = Object.getOwnPropertyDescriptor(
-      window.HTMLTextAreaElement.prototype,
-      "value",
-    );
-    act(() => {
-      taDesc?.set?.call(textarea, "# Modified\n");
-      textarea.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    const applyBtn = Array.from(host.querySelectorAll("button")).find(
-      (b) => b.textContent.trim() === "Apply",
-    );
-    await act(async () => {
-      applyBtn?.click();
-      await Promise.resolve();
-    });
-    expect(host.textContent).toContain("Edit failed: CAS conflict");
-
-    const cancelBtn = Array.from(host.querySelectorAll("button")).find(
-      (b) => b.textContent.trim() === "Cancel",
-    );
-    act(() => {
-      cancelBtn?.click();
-    });
-
-    // Save error
-    const saveBtn = Array.from(host.querySelectorAll("button")).find(
-      (b) => b.textContent.trim() === "Save",
-    );
-    await act(async () => {
-      saveBtn?.click();
-      await Promise.resolve();
-    });
-    expect(host.textContent).toContain("Save failed: Disk full");
+    // Browser never exposes Edit, Apply, or Save controls (Agent-only writes)
+    expect(
+      Array.from(host.querySelectorAll("button")).find((b) =>
+        ["Edit", "Apply", "Save"].includes(b.textContent.trim()),
+      ),
+    ).toBeUndefined();
 
     // Navigate to uncached page that fails read_page -> loadError alert
     await act(async () => {
@@ -849,15 +802,17 @@ describe("web/WikiApp", { tags: ["unit"] }, () => {
     ).not.toBeNull();
     expect(host.querySelector("img[src^='javascript:']")).toBeNull();
 
-    // Save without bundleCid using JSON-text fallback
-    const saveBtn = Array.from(host.querySelectorAll("button")).find(
-      (b) => b.textContent.trim() === "Save",
-    );
+    // Emit state with new revision where read_page returns empty content -> "Empty tool response."
+    const modelWithoutInitial: WikiModel = { ...model };
+    delete modelWithoutInitial.initialPage;
     await act(async () => {
-      saveBtn?.click();
+      mock.emitState({
+        ...modelWithoutInitial,
+        revision: 1,
+        dirty: false,
+      });
       await new Promise((r) => setTimeout(r, 20));
     });
-    expect(host.textContent).toContain("Saved revision 1.");
     expect(host.textContent).toContain("Empty tool response.");
 
     // Emit state with new revision + readOnly: true
@@ -876,8 +831,8 @@ describe("web/WikiApp", { tags: ["unit"] }, () => {
       await new Promise((r) => setTimeout(r, 10));
     });
     expect(
-      Array.from(host.querySelectorAll("button")).find(
-        (b) => b.textContent.trim() === "Edit",
+      Array.from(host.querySelectorAll("button")).find((b) =>
+        ["Edit", "Save"].includes(b.textContent.trim()),
       ),
     ).toBeUndefined();
   });
@@ -970,39 +925,6 @@ describe("web/WikiApp", { tags: ["unit"] }, () => {
       "light",
     );
 
-    // Edit -> Apply throws non-Error string
-    const editBtn = Array.from(host.querySelectorAll("button")).find(
-      (b) => b.textContent.trim() === "Edit",
-    );
-    act(() => {
-      editBtn?.click();
-    });
-    const applyBtn = Array.from(host.querySelectorAll("button")).find(
-      (b) => b.textContent.trim() === "Apply",
-    );
-    await act(async () => {
-      applyBtn?.click();
-      await Promise.resolve();
-    });
-    expect(host.textContent).toContain("Edit failed: non-error-edit");
-
-    const cancelBtn = Array.from(host.querySelectorAll("button")).find(
-      (b) => b.textContent.trim() === "Cancel",
-    );
-    act(() => {
-      cancelBtn?.click();
-    });
-
-    // Save returns isError with empty content -> "Tool call failed."
-    const saveBtn = Array.from(host.querySelectorAll("button")).find(
-      (b) => b.textContent.trim() === "Save",
-    );
-    await act(async () => {
-      saveBtn?.click();
-      await Promise.resolve();
-    });
-    expect(host.textContent).toContain("Save failed: Tool call failed.");
-
     // Navigate to orphan page (not in nav -> idx < 0) + read_page throws non-Error string
     await act(async () => {
       mock.emitState({
@@ -1012,6 +934,19 @@ describe("web/WikiApp", { tags: ["unit"] }, () => {
       await new Promise((r) => setTimeout(r, 20));
     });
     expect(host.textContent).toContain("Failed to load page: non-error-read");
+
+    // If Agent deletes the active page in a newer revision, UI falls back to model.home
+    const withoutOrphanPages = { ...recoveredModel.pages };
+    delete withoutOrphanPages["orphan.md"];
+    await act(async () => {
+      mock.emitState({
+        ...recoveredModel,
+        revision: 3,
+        pages: withoutOrphanPages,
+      });
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(host.textContent).toContain("Home");
   });
 
   it("WI95: hides sidebar, toggle, breadcrumb, backlinks, and pager for a one-page wiki.yaml model", async () => {

@@ -140,12 +140,6 @@ interface PageChunkResponse {
   readonly dataBase64: string;
 }
 
-interface SaveResponse {
-  readonly status: string;
-  readonly bundleCid?: string;
-  readonly revision: number;
-}
-
 export interface WikiAppProps {
   readonly runtime: ViewerRuntime<WikiModel>;
 }
@@ -195,11 +189,6 @@ export function WikiApp({ runtime }: WikiAppProps) {
   >(null);
   const [searching, setSearching] = useState(false);
 
-  const [editing, setEditing] = useState(false);
-  const [draftContent, setDraftContent] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
-
   const contentRef = useRef<HTMLDivElement | null>(null);
   const modelRef = useRef<WikiModel | null>(model);
   modelRef.current = model;
@@ -210,6 +199,7 @@ export function WikiApp({ runtime }: WikiAppProps) {
   );
   const lastPublishedViewKeyRef = useRef<string>("");
   const loadSeqRef = useRef<number>(0);
+  const lastLoadedKeyRef = useRef<string | null>(null);
 
   // Derive single-page chrome from page count without changing model.mode persistence.
   const isSingleMode =
@@ -268,6 +258,10 @@ export function WikiApp({ runtime }: WikiAppProps) {
       }
       const cur = prev.entries[prev.index];
       if (cur && model.pages[cur.path]) return prev;
+      setActiveAnchor(undefined);
+      if (contentRef.current) {
+        contentRef.current.scrollTop = 0;
+      }
       return createNavHistory(model.home);
     });
   }, [model, viewState?.activePage]);
@@ -357,7 +351,13 @@ export function WikiApp({ runtime }: WikiAppProps) {
   useEffect(() => {
     if (!model || !activePage) return;
     const cached = pageCache[activePage];
-    if (cached && cached.revision === model.revision) return;
+    if (cached && cached.revision === model.revision) {
+      lastLoadedKeyRef.current = `${activePage}@${String(model.revision)}`;
+      return;
+    }
+    const loadKey = `${activePage}@${String(model.revision)}`;
+    if (lastLoadedKeyRef.current === loadKey) return;
+    lastLoadedKeyRef.current = loadKey;
     void loadPage(activePage, model.revision);
   }, [model, activePage, pageCache, loadPage]);
 
@@ -367,16 +367,29 @@ export function WikiApp({ runtime }: WikiAppProps) {
     const target = container.querySelector<HTMLElement>(
       `[id="${CSS.escape(slug)}"]`,
     );
-    if (target) {
+    if (target && typeof target.scrollIntoView === "function") {
       target.scrollIntoView({ behavior: "smooth", block: "start" });
     }
   }, []);
 
+  useEffect(() => {
+    if (!activePageContent || !activeAnchor) return;
+    const hasHeading = activePageContent.headings.some(
+      (h) => h.slug === activeAnchor,
+    );
+    if (hasHeading) {
+      scrollToAnchor(activeAnchor);
+    } else {
+      setActiveAnchor(undefined);
+      if (contentRef.current) {
+        contentRef.current.scrollTop = 0;
+      }
+    }
+  }, [activePageContent, activeAnchor, scrollToAnchor]);
+
   const navigateTo = useCallback(
     (path: string, anchor?: string) => {
       if (!model || !model.pages[path]) return;
-      setEditing(false);
-      setStatusMessage(null);
       const currentScrollTop = contentRef.current?.scrollTop ?? 0;
       setHistory((prev) =>
         prev
@@ -473,70 +486,6 @@ export function WikiApp({ runtime }: WikiAppProps) {
       clearTimeout(timer);
     };
   }, [searchQuery, runtime]);
-
-  const handleStartEdit = () => {
-    if (!activePageContent || model?.readOnly) {
-      return;
-    }
-    setDraftContent(activePageContent.rawContent);
-    setEditing(true);
-    setStatusMessage(null);
-  };
-
-  const handleApplyEdit = async () => {
-    if (!model || !activePage || model.readOnly) {
-      return;
-    }
-    setSaving(true);
-    setStatusMessage(null);
-    try {
-      const raw = await runtime.query("update_page", {
-        path: activePage,
-        content: draftContent,
-        expectedRevision: sessionState.meta.revision,
-      });
-      extractStructured(raw);
-      setEditing(false);
-      setStatusMessage("Staged edit (unsaved). Click Save to checkpoint.");
-      const refreshed = await runtime.query("session_state", {});
-      const nextState = extractStructured<{ model?: unknown }>(refreshed);
-      if (isWikiModel(nextState.model)) {
-        setModel(nextState.model);
-      }
-    } catch (err) {
-      setStatusMessage(
-        `Edit failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleSaveBundle = async () => {
-    if (!model || model.readOnly) return;
-    setSaving(true);
-    setStatusMessage(null);
-    try {
-      const raw = await runtime.query("save", {});
-      const res = extractStructured<SaveResponse>(raw);
-      setStatusMessage(
-        res.bundleCid
-          ? `Saved checkpoint ${res.bundleCid.slice(0, 14)}…`
-          : `Saved revision ${String(res.revision)}.`,
-      );
-      const refreshed = await runtime.query("session_state", {});
-      const nextState = extractStructured<{ model?: unknown }>(refreshed);
-      if (isWikiModel(nextState.model)) {
-        setModel(nextState.model);
-      }
-    } catch (err) {
-      setStatusMessage(
-        `Save failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    } finally {
-      setSaving(false);
-    }
-  };
 
   const adjacentPages = useMemo(() => {
     if (!model || !activePage || isSingleMode) {
@@ -726,7 +675,6 @@ export function WikiApp({ runtime }: WikiAppProps) {
     );
   }
 
-  const effectiveReadOnly = model.readOnly;
   const effectiveDirty = model.dirty;
 
   const renderNavGroup = (group: WikiNavGroup, idx: number) => (
@@ -848,28 +796,6 @@ export function WikiApp({ runtime }: WikiAppProps) {
             )}
           </div>
 
-          {!effectiveReadOnly && !editing && (
-            <button
-              type="button"
-              className="wiki-btn"
-              disabled={!activePageContent}
-              onClick={handleStartEdit}
-            >
-              Edit
-            </button>
-          )}
-          {!effectiveReadOnly && effectiveDirty && !editing && (
-            <button
-              type="button"
-              className="wiki-btn wiki-btn-primary"
-              disabled={saving}
-              onClick={() => {
-                void handleSaveBundle();
-              }}
-            >
-              {saving ? "Saving…" : "Save"}
-            </button>
-          )}
           <button
             type="button"
             className="wiki-icon-btn"
@@ -882,12 +808,6 @@ export function WikiApp({ runtime }: WikiAppProps) {
           </button>
         </div>
       </header>
-
-      {statusMessage && (
-        <div className="wiki-status-bar" role="status">
-          {statusMessage}
-        </div>
-      )}
 
       <div className="wiki-body">
         {!isSingleMode && sidebarOpen && (
@@ -943,42 +863,6 @@ export function WikiApp({ runtime }: WikiAppProps) {
                   ))}
                 </ul>
               )}
-            </section>
-          ) : editing ? (
-            <section className="wiki-editor" aria-label="Markdown editor">
-              <div className="wiki-editor-toolbar">
-                <span>Editing {activePage}</span>
-                <div className="wiki-editor-actions">
-                  <button
-                    type="button"
-                    className="wiki-btn"
-                    disabled={saving}
-                    onClick={() => {
-                      setEditing(false);
-                    }}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    className="wiki-btn wiki-btn-primary"
-                    disabled={saving}
-                    onClick={() => {
-                      void handleApplyEdit();
-                    }}
-                  >
-                    {saving ? "Applying…" : "Apply"}
-                  </button>
-                </div>
-              </div>
-              <textarea
-                className="wiki-editor-textarea"
-                value={draftContent}
-                onChange={(e) => {
-                  setDraftContent(e.target.value);
-                }}
-                spellCheck={false}
-              />
             </section>
           ) : (
             <article className="wiki-article">
@@ -1069,7 +953,7 @@ export function WikiApp({ runtime }: WikiAppProps) {
           )}
         </main>
 
-        {activePageMeta.headings.length > 0 && !editing && (
+        {activePageMeta.headings.length > 0 && (
           <aside className="wiki-toc" aria-label="Table of contents">
             <div className="wiki-toc-title">On this page</div>
             <ul className="wiki-toc-list">
