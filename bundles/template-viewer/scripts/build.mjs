@@ -9,6 +9,7 @@ import {
   packAppBundleCar,
   writeMcpHtmlAsset,
 } from "../../../scripts/lib/build-app-car.mjs";
+import { writeSystemAppManifest } from "../../../scripts/lib/system-app-manifest.mjs";
 
 const canonicalTemplateSchemaCid =
   "bafyreieosvcalrhqa3brr3zmxuoryztfmqez2y5ugb37kgrsamvq6n6v5u";
@@ -79,6 +80,17 @@ const uiMeta = await writeMcpHtmlAsset({
   htmlPath: join(assetDir, "viewer.html"),
   assetDir,
   title: "IPAB Template Viewer",
+});
+
+const pkg = JSON.parse(
+  await readFile(new URL("../package.json", import.meta.url), "utf8"),
+);
+await writeSystemAppManifest(stagingDir, {
+  format: 1,
+  name: "template-viewer",
+  version: pkg.version,
+  kernelAbi: "^1.0.0",
+  bindings: [{ kind: "schema", schemaCid: canonicalTemplateSchemaCid }],
 });
 
 const { cid: appCid } = await packAppBundleCar({

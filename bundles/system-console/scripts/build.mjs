@@ -8,6 +8,7 @@ import {
   packAppBundleCar,
   writeMcpHtmlAsset,
 } from "../../../scripts/lib/build-app-car.mjs";
+import { writeSystemAppManifest } from "../../../scripts/lib/system-app-manifest.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const stagingDir = join(root, "dist", "prepared-app");
@@ -66,6 +67,17 @@ const uiMeta = await writeMcpHtmlAsset({
   htmlPath: join(assetDir, "console.html"),
   assetDir,
   title: "IPAB System Console",
+});
+
+const pkg = JSON.parse(
+  await readFile(new URL("../package.json", import.meta.url), "utf8"),
+);
+await writeSystemAppManifest(stagingDir, {
+  format: 1,
+  name: "system-console",
+  version: pkg.version,
+  kernelAbi: "^1.0.0",
+  bindings: [],
 });
 
 const { cid: appCid } = await packAppBundleCar({

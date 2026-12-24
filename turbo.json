@@ -21,7 +21,7 @@
       "outputs": []
     },
     "test": {
-      "dependsOn": ["^build"],
+      "dependsOn": ["build"],
       "env": ["VITEST_MAX_WORKERS"],
       "outputs": []
     },
@@ -31,7 +31,7 @@
       "outputs": []
     },
     "test-coverage": {
-      "dependsOn": ["^build"],
+      "dependsOn": ["build"],
       "env": ["VITEST_MAX_WORKERS"],
       "outputs": ["coverage/**"]
     }

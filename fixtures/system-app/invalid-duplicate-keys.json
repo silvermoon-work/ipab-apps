@@ -1,0 +1,8 @@
+{
+  "format": 1,
+  "name": "dup-app",
+  "name": "dup-app-2",
+  "version": "1.0.0",
+  "kernelAbi": "^1.0.0",
+  "bindings": []
+}

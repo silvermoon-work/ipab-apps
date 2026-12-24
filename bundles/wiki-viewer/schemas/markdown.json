@@ -1,0 +1,8 @@
+{
+  "contentType": "text/markdown",
+  "schema": {
+    "$id": "urn:ipab:markdown.v1",
+    "type": "object",
+    "additionalProperties": true
+  }
+}
