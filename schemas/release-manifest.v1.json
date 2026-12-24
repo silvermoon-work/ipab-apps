@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ipab.silvermoon.work/schemas/release-manifest.v1.json",
+  "title": "IPAB Official System App Release Manifest v1",
+  "description": "Deterministic multi-version projection of verified official System App release CARs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "apps"],
+  "properties": {
+    "format": {
+      "const": 1
+    },
+    "apps": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "kernelAbi",
+            "bindings",
+            "cid",
+            "sha256",
+            "url"
+          ],
+          "properties": {
+            "version": {
+              "type": "string",
+              "description": "Exact SemVer release version."
+            },
+            "kernelAbi": {
+              "type": "string",
+              "description": "SemVer range matched against KernelInfo.abiVersion."
+            },
+            "minKernelVersion": {
+              "type": "string",
+              "description": "Optional minimum KernelInfo.implementation.version."
+            },
+            "l1ApiVersion": {
+              "type": "string",
+              "description": "Optional SemVer range matched against L1HostStatusResponse.l1ApiVersion."
+            },
+            "bindings": {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["kind"],
+                    "properties": {
+                      "kind": { "const": "fallback" }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["kind", "schemaCid"],
+                    "properties": {
+                      "kind": { "const": "schema" },
+                      "schemaCid": { "type": "string", "minLength": 1 }
+                    }
+                  }
+                ]
+              }
+            },
+            "cid": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Exact verified CAR root CID."
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "description": "Lowercase SHA-256 hex digest of the CAR file."
+            },
+            "url": {
+              "type": "string",
+              "pattern": "^https://github\\.com/silvermoon-work/ipab-apps/releases/download/[^/]+/app\\.[a-z0-9][a-z0-9-]*\\.car$",
+              "description": "Fixed-tag HTTPS download URL (never /releases/latest/download/)."
+            }
+          }
+        }
+      }
+    }
+  }
+}

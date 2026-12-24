@@ -1,7 +1,10 @@
 import type { SystemAppManifest } from "./system-app-manifest.mjs";
 
+export const MISSING_SYSTEM_APP_MANIFEST_CODE: "MISSING_SYSTEM_APP_MANIFEST";
+
 export interface VerifyReleaseCarOptions {
-  readonly carPath: string;
+  readonly carPath?: string;
+  readonly carBytes?: Uint8Array;
   readonly expectedCid?: string;
   readonly expectedName?: string;
   readonly expectedVersion?: string;
@@ -10,6 +13,7 @@ export interface VerifyReleaseCarOptions {
 
 export interface VerifiedReleaseCar {
   readonly cid: string;
+  readonly sha256: string;
   readonly entry: string;
   readonly systemApp: SystemAppManifest;
 }

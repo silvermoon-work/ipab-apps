@@ -35,6 +35,9 @@ jobs:
       inputs.target || github.ref_name }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      dry_run: ${{ steps.meta.outputs.dry_run }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -66,20 +69,8 @@ jobs:
           fi
 
           case "$TARGET" in
-            bundle-inspector)
-              ASSET="app.bundle-inspector.car"
-              ;;
-            system-console)
-              ASSET="app.console.car"
-              ;;
-            template-viewer)
-              ASSET="app.template-viewer.car"
-              ;;
-            webapp-viewer)
-              ASSET="app.webapp-viewer.car"
-              ;;
-            wiki-viewer)
-              ASSET="app.wiki-viewer.car"
+            bundle-inspector|system-console|template-viewer|webapp-viewer|wiki-viewer)
+              ASSET="app.${TARGET}.car"
               ;;
             *)
               echo "::error::Unsupported release target: $TARGET"
@@ -92,12 +83,18 @@ jobs:
             exit 1
           fi
 
+          PRERELEASE="false"
+          if [[ "$VERSION" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+
           {
             echo "target=$TARGET"
             echo "version=$VERSION"
             echo "tag=$TAG"
             echo "asset=$ASSET"
             echo "dry_run=$DRY_RUN"
+            echo "prerelease=$PRERELEASE"
           } >> "$GITHUB_OUTPUT"
 
       - name: Validate and build bundle app
@@ -113,7 +110,7 @@ jobs:
           mkdir -p .release-artifacts
           cp "bundles/${TARGET}/dist/app.car" ".release-artifacts/${ASSET}"
 
-      - name: Inspect CAR and generate release-manifest.json
+      - name: Inspect CAR and validate release-manifest projection
         id: inspect
         env:
           TARGET: ${{ steps.meta.outputs.target }}
@@ -124,9 +121,12 @@ jobs:
         run: |
           node --input-type=module -e '
             import { spawnSync } from "node:child_process";
-            import { createHash } from "node:crypto";
-            import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+            import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
             import { join } from "node:path";
+            import {
+              OFFICIAL_RELEASE_DOWNLOAD_PREFIX,
+              projectReleaseManifest,
+            } from "./scripts/lib/release-manifest.mjs";
             import { verifyReleaseCar } from "./scripts/lib/verify-release-car.mjs";
 
             const carPath = join(".release-artifacts", process.env.ASSET);
@@ -152,8 +152,19 @@ jobs:
                 expectedName: process.env.TARGET,
                 expectedVersion: process.env.VERSION,
               });
-              const sha256 = createHash("sha256").update(readFileSync(carPath)).digest("hex");
-              const manifest = {
+              const projected = await projectReleaseManifest({
+                releases: [
+                  {
+                    tag: process.env.TAG,
+                    assetName: process.env.ASSET,
+                    url: `${OFFICIAL_RELEASE_DOWNLOAD_PREFIX}${process.env.TAG}/${process.env.ASSET}`,
+                    carPath,
+                    draft: false,
+                    prerelease: false,
+                  },
+                ],
+              });
+              const bundleMeta = {
                 id: process.env.TARGET,
                 tag: process.env.TAG,
                 version: process.env.VERSION,
@@ -161,14 +172,14 @@ jobs:
                 cid: verified.cid,
                 entry: verified.entry,
                 systemApp: verified.systemApp,
-                sha256,
+                sha256: verified.sha256,
                 commit: process.env.COMMIT,
               };
-              const outPath = join(".release-artifacts", "release-manifest.json");
-              writeFileSync(outPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
-              console.log(JSON.stringify(manifest, null, 2));
+              const outPath = join(".release-artifacts", "bundle-release.json");
+              writeFileSync(outPath, `${JSON.stringify(bundleMeta, null, 2)}\n`, "utf8");
+              console.log(JSON.stringify(projected.manifest, null, 2));
               if (process.env.GITHUB_OUTPUT) {
-                appendFileSync(process.env.GITHUB_OUTPUT, `cid=${manifest.cid}\nsha256=${manifest.sha256}\n`);
+                appendFileSync(process.env.GITHUB_OUTPUT, `cid=${verified.cid}\nsha256=${verified.sha256}\n`);
               }
             } finally {
               rmSync(work, { recursive: true, force: true });
@@ -201,7 +212,32 @@ jobs:
           )
           gh release create "$TAG" \
             ".release-artifacts/${ASSET}" \
-            ".release-artifacts/release-manifest.json" \
+            ".release-artifacts/bundle-release.json" \
             --title "$TAG" \
             --notes "$NOTES" \
             $PRERELEASE_FLAG
+
+  publish-index:
+    name: Rebuild multi-version release-manifest.json index
+    needs: [release]
+    if:
+      needs.release.outputs.dry_run != 'true' &&
+      needs.release.outputs.prerelease != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: release-manifest-index
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - uses: pnpm/action-setup@v6
+        with:
+          cache: true
+      - run: pnpm install --frozen-lockfile
+      - name: Rebuild, publish, and verify release-manifest.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/lib/rebuild-release-manifest.mjs

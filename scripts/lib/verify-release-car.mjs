@@ -1,11 +1,14 @@
 import { openBundle } from "@ipab/bundle";
 import { CarReader } from "@ipld/car";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import {
   parseSystemAppManifestJson,
   SYSTEM_APP_MANIFEST_MAX_BYTES,
   SYSTEM_APP_MANIFEST_PATH,
 } from "./system-app-manifest.mjs";
+
+export const MISSING_SYSTEM_APP_MANIFEST_CODE = "MISSING_SYSTEM_APP_MANIFEST";
 
 async function readStreamBytes(stream, maxBytes, label) {
   const chunks = [];
@@ -30,12 +33,17 @@ async function readStreamBytes(stream, maxBytes, label) {
  */
 export async function verifyReleaseCar({
   carPath,
+  carBytes: suppliedBytes,
   expectedCid,
   expectedName,
   expectedVersion,
   expectedEntry,
 }) {
-  const carBytes = await readFile(carPath);
+  const carBytes =
+    suppliedBytes !== undefined
+      ? Buffer.from(suppliedBytes)
+      : await readFile(carPath);
+  const sha256 = createHash("sha256").update(carBytes).digest("hex");
   const reader = await CarReader.fromBytes(carBytes);
   const roots = await reader.getRoots();
   if (roots.length !== 1) {
@@ -83,7 +91,17 @@ export async function verifyReleaseCar({
     throw new Error(`Release CAR entry file "${entry}" is empty`);
   }
 
-  const manifestStream = await bundle.readFile(SYSTEM_APP_MANIFEST_PATH);
+  let manifestStream;
+  try {
+    manifestStream = await bundle.readFile(SYSTEM_APP_MANIFEST_PATH);
+  } catch (err) {
+    const missing = new Error(
+      `Release CAR is missing ${SYSTEM_APP_MANIFEST_PATH}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    missing.code = MISSING_SYSTEM_APP_MANIFEST_CODE;
+    throw missing;
+  }
+
   const manifestBytes = await readStreamBytes(
     manifestStream,
     SYSTEM_APP_MANIFEST_MAX_BYTES,
@@ -104,6 +122,7 @@ export async function verifyReleaseCar({
 
   return {
     cid,
+    sha256,
     entry,
     systemApp,
   };
