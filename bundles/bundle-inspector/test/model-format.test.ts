@@ -298,6 +298,56 @@ describe("format helpers", { tags: ["unit"] }, () => {
     expect(parseBoundedYaml("a: {x: 1, y: 2}").ok).toBe(true);
   });
 
+  it("enforces WI112 limits and syntax on YAML document-start and document-end marker lines", () => {
+    // Malformed inline payload on document-start line must fail closed for plain-text fallback
+    expect(parseBoundedYaml("--- [").ok).toBe(false);
+    expect(parseBoundedYaml("---\t[").ok).toBe(false);
+
+    // 33 nested flow arrays after `--- ` must exceed default maxDepth (32)
+    const nested33 = `--- ${"[".repeat(33)}${"]".repeat(33)}`;
+    const overDepth = parseBoundedYaml(nested33);
+    expect(overDepth.ok).toBe(false);
+    if (!overDepth.ok) {
+      expect(overDepth.reason).toContain("depth");
+    }
+
+    // 1001 flow entries after `--- ` must exceed default maxNodes (1000)
+    const flow1001 = `--- [${Array.from({ length: 1001 }, (_, i) => String(i)).join(", ")}]`;
+    const overNodes = parseBoundedYaml(flow1001);
+    expect(overNodes.ok).toBe(false);
+    if (!overNodes.ok) {
+      expect(overNodes.reason).toContain("node limit");
+    }
+
+    // Valid inline payloads on `---` are parsed and counted under the same limits
+    const inlineSeq = parseBoundedYaml("--- [1, 2, 3]");
+    expect(inlineSeq.ok).toBe(true);
+    if (inlineSeq.ok) {
+      expect(inlineSeq.nodeCount).toBe(4);
+      expect(inlineSeq.maxDepth).toBe(2);
+    }
+
+    const inlineMap = parseBoundedYaml("--- {a: 1}");
+    expect(inlineMap.ok).toBe(true);
+    if (inlineMap.ok) {
+      expect(inlineMap.nodeCount).toBe(2);
+      expect(inlineMap.maxDepth).toBe(2);
+    }
+
+    // Comments after markers and block scalars followed by another document marker
+    expect(parseBoundedYaml("--- # comment\na: 1\n... # end").ok).toBe(true);
+    const blockDoc = parseBoundedYaml("--- |\n  hello\n---\nsecond");
+    expect(blockDoc.ok).toBe(true);
+    if (blockDoc.ok) {
+      expect(blockDoc.nodeCount).toBe(2);
+      expect(blockDoc.maxDepth).toBe(1);
+    }
+
+    // Trailing content after inline document or after `...` fails closed
+    expect(parseBoundedYaml("--- [1, 2]\nextra: 3").ok).toBe(false);
+    expect(parseBoundedYaml("... trailing").ok).toBe(false);
+  });
+
   it("decodes base64 bytes accurately", () => {
     expect(decodeBase64Bytes("")).toEqual(new Uint8Array(0));
     expect(

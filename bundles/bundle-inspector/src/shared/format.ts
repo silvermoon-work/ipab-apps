@@ -279,15 +279,16 @@ function isSequenceIndicator(content: string): boolean {
   );
 }
 
+function isDocumentStartMarker(raw: string): boolean {
+  return raw === "---" || raw.startsWith("--- ") || raw.startsWith("---\t");
+}
+
+function isDocumentEndMarker(raw: string): boolean {
+  return raw === "..." || raw.startsWith("... ") || raw.startsWith("...\t");
+}
+
 function isDocumentMarker(raw: string): boolean {
-  return (
-    raw === "---" ||
-    raw.startsWith("--- ") ||
-    raw.startsWith("---\t") ||
-    raw === "..." ||
-    raw.startsWith("... ") ||
-    raw.startsWith("...\t")
-  );
+  return isDocumentStartMarker(raw) || isDocumentEndMarker(raw);
 }
 
 function isBlockScalarHeader(rest: string): boolean {
@@ -884,6 +885,9 @@ class BoundedYamlParser {
         this.lineIdx += 1;
         continue;
       }
+      if (isDocumentMarker(raw)) {
+        break;
+      }
       const indent = this.leadingSpaces(this.lineIdx);
       if (indent <= parentIndent) {
         break;
@@ -1154,12 +1158,35 @@ class BoundedYamlParser {
         break;
       }
       const raw = this.currentLine();
-      if (isDocumentMarker(raw) || raw.startsWith("%")) {
+      if (raw.startsWith("%")) {
         this.lineIdx += 1;
         continue;
       }
-      const indent = this.leadingSpaces(this.lineIdx);
-      this.parseBlockNode(indent, 1);
+      if (isDocumentEndMarker(raw)) {
+        const rest = raw.slice(3).trim();
+        if (rest !== "" && !rest.startsWith("#")) {
+          throw new YamlLimitOrSyntaxError(
+            `Unexpected trailing content "${rest}" after document end marker on line ${String(this.lineIdx + 1)}.`,
+          );
+        }
+        this.lineIdx += 1;
+        continue;
+      }
+      if (isDocumentStartMarker(raw)) {
+        let startCol = 3;
+        while (startCol < raw.length && isYamlWhitespace(raw[startCol])) {
+          startCol += 1;
+        }
+        const rest = raw.slice(startCol);
+        if (rest === "" || rest.startsWith("#")) {
+          this.lineIdx += 1;
+          continue;
+        }
+        this.parseInlineValue(startCol, -1, 1);
+      } else {
+        const indent = this.leadingSpaces(this.lineIdx);
+        this.parseBlockNode(indent, 1);
+      }
       this.skipBlankAndCommentLines();
       if (
         this.lineIdx < this.lines.length &&
