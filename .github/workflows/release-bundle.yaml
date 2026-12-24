@@ -2,6 +2,7 @@ name: Release Bundle
 on:
   push:
     tags:
+      - "bundle-inspector@*"
       - "system-console@*"
       - "template-viewer@*"
       - "webapp-viewer@*"
@@ -13,6 +14,7 @@ on:
         required: true
         type: choice
         options:
+          - bundle-inspector
           - system-console
           - template-viewer
           - webapp-viewer
@@ -64,6 +66,9 @@ jobs:
           fi
 
           case "$TARGET" in
+            bundle-inspector)
+              ASSET="app.bundle-inspector.car"
+              ;;
             system-console)
               ASSET="app.console.car"
               ;;
