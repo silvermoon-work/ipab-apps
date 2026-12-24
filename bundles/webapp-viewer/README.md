@@ -66,9 +66,9 @@ publication is involved.
 ## Runtime and isolation
 
 - Built purely on `@ipab/app-sdk` (`runApp`), `@ipab/viewer-sdk`, and
-  `@ipab/viewer-sdk/view` for `ipab-kernel` (ABI 1.0.0). `ipab.yaml` declares
-  `kernel_scopes: [read]` and the `/v1/content/*` endpoint allowlist. Opens no
-  listening ports.
+  `@ipab/viewer-sdk/view` for `ipab-kernel` (ABI 1.0.0). Execution authorization
+  follows the IPAB 0.3.0 L0 binary Trust / Untrust model (`ipab trust approve` /
+  `ipab trust revoke`). Opens no listening ports.
 - Relative CSS, images, fonts, media, classic scripts, and static ES modules are
   resolved from the immutable Bundle and rendered into an isolated
   `sandbox="allow-scripts allow-forms"` `iframe` via `srcdoc` (opaque origin,

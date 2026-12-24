@@ -68,6 +68,7 @@ pnpm exec prettier --check bundles/template-viewer
 ## Runtime
 
 Built on `@ipab/app-sdk` (`runApp`) and `@ipab/viewer-sdk` for `ipab-kernel`
-(ABI 1.0.0). `ipab.yaml` declares `kernel_scopes: [read]` and the
-`/v1/content/*` endpoint allowlist; the viewer reads immutable Content Bundles
-through the Kernel client and never opens listening ports or mutates disk state.
+(ABI 1.0.0). Execution authorization follows the IPAB 0.3.0 L0 binary Trust /
+Untrust model (`ipab trust approve` / `ipab trust revoke`); the viewer reads
+immutable Content Bundles through the Kernel client and never opens listening
+ports or mutates disk state.
