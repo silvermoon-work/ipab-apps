@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  decodeBase64Bytes,
   detectPreviewKind,
   formatByteSize,
+  formatHexDump,
   parseBoundedJson,
   parseBoundedYaml,
   type PreviewKind,
 } from "./format.js";
 import {
+  BINARY_HEX_PREVIEW_BYTES,
   DEFAULT_PREVIEW_CUMULATIVE_BYTES,
   MAX_LIST_LIMIT,
   MAX_SLICE_BYTES,
@@ -39,12 +42,40 @@ interface FilePreviewState {
   readonly error: string | null;
   readonly encoding: "utf-8" | "binary" | null;
   readonly text: string;
+  readonly prefixBytes: Uint8Array;
   readonly hexPreview: string | null;
   readonly totalLength: number | null;
   readonly loadedBytes: number;
   readonly nextOffset: number | null;
   readonly truncated: boolean;
   readonly previewLimitReached: boolean;
+}
+
+const utf8Encoder = new TextEncoder();
+
+function appendPrefixBytes(
+  prev: Uint8Array,
+  slice: ReadSliceResponse,
+): Uint8Array {
+  if (prev.byteLength >= BINARY_HEX_PREVIEW_BYTES) {
+    return prev;
+  }
+  const dataBase64: string | undefined = slice.dataBase64;
+  const raw =
+    dataBase64 && dataBase64.length > 0
+      ? decodeBase64Bytes(dataBase64)
+      : slice.text && slice.text.length > 0
+        ? utf8Encoder.encode(slice.text)
+        : new Uint8Array(0);
+  if (raw.byteLength === 0) {
+    return prev;
+  }
+  const remaining = BINARY_HEX_PREVIEW_BYTES - prev.byteLength;
+  const take = raw.subarray(0, Math.min(raw.byteLength, remaining));
+  const combined = new Uint8Array(prev.byteLength + take.byteLength);
+  combined.set(prev, 0);
+  combined.set(take, prev.byteLength);
+  return combined;
 }
 
 interface VisibleTreeRow {
@@ -162,6 +193,7 @@ export function InspectorApp({
           error: null,
           encoding: null,
           text: "",
+          prefixBytes: new Uint8Array(0),
           hexPreview: null,
           totalLength: null,
           loadedBytes: 0,
@@ -181,16 +213,29 @@ export function InspectorApp({
           return;
         }
         setPreview((prev) => {
-          const prevText =
-            append && prev && prev.path === targetPath ? prev.text : "";
-          const prevLoaded =
-            append && prev && prev.path === targetPath ? prev.loadedBytes : 0;
+          const isSameAppend =
+            append && prev !== null && prev.path === targetPath;
+          const prevText = isSameAppend ? prev.text : "";
+          const prevLoaded = isSameAppend ? prev.loadedBytes : 0;
+          const prevPrefix = isSameAppend
+            ? prev.prefixBytes
+            : new Uint8Array(0);
+          const nextPrefix = appendPrefixBytes(prevPrefix, slice);
           const nextLoaded = prevLoaded + slice.actualLength;
           const encoding =
-            prev?.encoding === "binary" || slice.encoding === "binary"
+            (isSameAppend && prev.encoding === "binary") ||
+            slice.encoding === "binary"
               ? "binary"
               : "utf-8";
           const hitCap = slice.truncated && nextLoaded >= maxPreviewBytes;
+          const hexPreview =
+            encoding === "binary"
+              ? (slice.hexPreview ??
+                (isSameAppend ? prev.hexPreview : null) ??
+                (nextPrefix.byteLength > 0
+                  ? formatHexDump(nextPrefix, BINARY_HEX_PREVIEW_BYTES)
+                  : null))
+              : null;
           return {
             path: targetPath,
             cid: slice.cid,
@@ -199,11 +244,8 @@ export function InspectorApp({
             error: null,
             encoding,
             text: encoding === "utf-8" ? prevText + (slice.text ?? "") : "",
-            hexPreview:
-              slice.hexPreview ??
-              (append && prev && prev.path === targetPath
-                ? prev.hexPreview
-                : null),
+            prefixBytes: nextPrefix,
+            hexPreview,
             totalLength: slice.totalLength,
             loadedBytes: nextLoaded,
             nextOffset: hitCap ? null : slice.nextOffset,
@@ -223,6 +265,8 @@ export function InspectorApp({
           error: toErrorMessage(cause),
           encoding: prev?.path === targetPath ? prev.encoding : null,
           text: prev?.path === targetPath ? prev.text : "",
+          prefixBytes:
+            prev?.path === targetPath ? prev.prefixBytes : new Uint8Array(0),
           hexPreview: prev?.path === targetPath ? prev.hexPreview : null,
           totalLength: prev?.path === targetPath ? prev.totalLength : null,
           loadedBytes: prev?.path === targetPath ? prev.loadedBytes : 0,

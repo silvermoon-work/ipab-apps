@@ -462,6 +462,107 @@ describe("InspectorApp UI", { tags: ["unit", "mock"] }, () => {
     expect(container.querySelector('[role="tree"]')).toBeNull();
   });
 
+  it("WI111: preserves first 256 bytes for hex preview when late Load more detects binary", async () => {
+    const firstChunkBytes = new Uint8Array(16_384).fill(0x41);
+    const firstChunkText = "A".repeat(16_384);
+    const client: InspectorClientPort = {
+      inspectRoot: vi.fn(() => Promise.resolve(makeBundleRoot())),
+      listChildren: vi.fn(() =>
+        Promise.resolve({
+          rootCid: SAMPLE_CID,
+          path: "",
+          cid: SAMPLE_CID,
+          entries: [
+            {
+              name: "late-binary.txt",
+              path: "late-binary.txt",
+              cid: "bafkreilate",
+              kind: "file" as const,
+              size: "16385",
+            },
+            {
+              name: "broken.yaml",
+              path: "broken.yaml",
+              cid: "bafkreibrokenyaml",
+              kind: "file" as const,
+              size: "4",
+            },
+          ],
+          nextCursor: null,
+          hasMore: false,
+        }),
+      ),
+      readSlice: vi.fn((input: { path: string; offset?: number }) => {
+        if (input.path === "broken.yaml") {
+          return Promise.resolve(
+            makeSlice({
+              path: "broken.yaml",
+              text: "a: [",
+              dataBase64: Buffer.from("a: [").toString("base64"),
+              actualLength: 4,
+              totalLength: 4,
+            }),
+          );
+        }
+        if (input.offset === 0) {
+          return Promise.resolve(
+            makeSlice({
+              path: "late-binary.txt",
+              offset: 0,
+              requestedLength: 16_384,
+              actualLength: 16_384,
+              totalLength: 16_385,
+              encoding: "utf-8",
+              text: firstChunkText,
+              dataBase64: Buffer.from(firstChunkBytes).toString("base64"),
+              hexPreview: null,
+              truncated: true,
+              nextOffset: 16_384,
+            }),
+          );
+        }
+        return Promise.resolve(
+          makeSlice({
+            path: "late-binary.txt",
+            offset: 16_384,
+            requestedLength: 16_384,
+            actualLength: 1,
+            totalLength: 16_385,
+            encoding: "binary",
+            text: null,
+            dataBase64: Buffer.from([0x00]).toString("base64"),
+            // Intentionally null to verify client retains first 256 bytes even without server hexPreview
+            hexPreview: null,
+            truncated: false,
+            nextOffset: null,
+          }),
+        );
+      }),
+    };
+
+    const container = await mountInspector(client);
+    await click(findTreeItem(container, "late-binary.txt"));
+    expect(
+      container.querySelector('[data-testid="preview-code"]')?.textContent,
+    ).toBe(firstChunkText);
+
+    await click(findButton(container, "Load more"));
+    const binaryEl = container.querySelector(".bi-hex");
+    expect(binaryEl).not.toBeNull();
+    expect(binaryEl?.textContent).not.toContain("(no bytes)");
+    expect(binaryEl?.textContent).toContain(
+      "00000000  41 41 41 41 41 41 41 41  41 41 41 41 41 41 41 41  |AAAAAAAAAAAAAAAA|",
+    );
+    expect(binaryEl?.textContent).toContain("000000f0");
+
+    // WI110: malformed YAML falls back to plain text with fallback banner
+    await click(findTreeItem(container, "broken.yaml"));
+    expect(container.textContent).toMatch(/Showing plain text fallback/i);
+    expect(
+      container.querySelector('[data-testid="preview-code"]')?.textContent,
+    ).toBe("a: [");
+  });
+
   it("unwraps MCP tool results and surfaces tool errors in createMcpInspectorClient", async () => {
     const view = {
       callTool: vi

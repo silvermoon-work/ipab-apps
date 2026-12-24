@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  decodeBase64Bytes,
   decodeStrictUtf8Slice,
   detectPreviewKind,
   formatByteSize,
@@ -198,5 +199,109 @@ describe("format helpers", { tags: ["unit"] }, () => {
     expect(parseBoundedYaml("a: 1\nb: 2\nc: 3\nd: 4", { maxNodes: 3 }).ok).toBe(
       false,
     );
+  });
+
+  it("enforces WI110 flow node/depth limits and rejects malformed YAML for plain-text fallback", () => {
+    // 1001 elements in a single flow sequence must exceed default maxNodes (1000)
+    const flow1001 = `[${Array.from({ length: 1001 }, (_, i) => String(i)).join(", ")}]`;
+    const overNodes = parseBoundedYaml(flow1001);
+    expect(overNodes.ok).toBe(false);
+    if (!overNodes.ok) {
+      expect(overNodes.reason).toContain("node limit");
+    }
+
+    // 33 nested flow arrays must exceed default maxDepth (32)
+    const nested33 = "[".repeat(33) + "]".repeat(33);
+    const overDepth = parseBoundedYaml(nested33);
+    expect(overDepth.ok).toBe(false);
+    if (!overDepth.ok) {
+      expect(overDepth.reason).toContain("depth");
+    }
+
+    // Malformed syntax must fail rather than pass as valid YAML
+    for (const malformed of [
+      "a: [",
+      "a: {",
+      "a: [1, 2}",
+      "a: [1,,2]",
+      "a: [1",
+      "a: [1:",
+      'a: ["1" "2"]',
+      "a: [ &",
+      "a: [\n  &a",
+      "a: [*",
+      "a: {k",
+      "a: {k:",
+      "a: {k: 1",
+      'a: {k: "1" b: 2}',
+      "a: {,: 1}",
+      "a: {k}",
+      "a: {: v}",
+      'a: "unterminated',
+      "a: 'unterminated",
+      "a: [1, 2] trailing",
+      "a:\n  b: 1\n c: 2",
+      "a:\n  b: 1\n    c: 2",
+      "a:\n  b: 1\n  notamapping",
+      "a: ]",
+      ": emptykey",
+      "a: &",
+      "- a\n  b",
+      "\ta: 1",
+    ]) {
+      const res = parseBoundedYaml(malformed);
+      expect(res.ok, `expected malformed YAML to fail: ${malformed}`).toBe(
+        false,
+      );
+    }
+
+    // Valid multi-line flow, block scalars, quoted keys, directives, tags, and doc markers
+    const validComplex = [
+      "%YAML 1.2",
+      "---",
+      '"quoted\\"key" : !str "hello \\',
+      '  world"',
+      "'single''key' : 'it''s",
+      "  fine'",
+      "emptyVal: # comment",
+      "nextKey:",
+      "  - - nested",
+      "  - # empty item",
+      "  -",
+      "    child: 1",
+      "  - k: v",
+      "  - [a: 1, b:, { 'q': 1, \"d\": 2, empty: }]",
+      "multiFlow: [",
+      "  1 # inline flow comment",
+      "  ,",
+      "  !tag &fAnchor 'two',",
+      "  *fAnchor,",
+      "]",
+      "blockLit: |2- # chomp+indent",
+      "  line 1 with *notAnAlias",
+      "",
+      "  line 2",
+      "blockFold: >+",
+      "  folded",
+      "taggedBlock: !custom &bAnchor",
+      "  val: *bAnchor",
+      "plainWithHash: foo # bar",
+      "...",
+      "---",
+      "secondDoc",
+    ].join("\n");
+    expect(parseBoundedYaml(validComplex).ok).toBe(true);
+    expect(parseBoundedYaml('"just a quoted scalar"').ok).toBe(true);
+    expect(parseBoundedYaml("'just a single quoted'").ok).toBe(true);
+    expect(parseBoundedYaml("# only comment\n").ok).toBe(true);
+    expect(parseBoundedYaml("a: [1, 2]").ok).toBe(true);
+    expect(parseBoundedYaml("a: {x: 1, y: 2}").ok).toBe(true);
+  });
+
+  it("decodes base64 bytes accurately", () => {
+    expect(decodeBase64Bytes("")).toEqual(new Uint8Array(0));
+    expect(
+      decodeBase64Bytes(Buffer.from([0x41, 0x00, 0xff]).toString("base64")),
+    ).toEqual(new Uint8Array([0x41, 0x00, 0xff]));
   });
 });

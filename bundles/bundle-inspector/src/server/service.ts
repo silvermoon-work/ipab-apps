@@ -190,6 +190,29 @@ export class BundleInspectorService {
     }
   }
 
+  private async tryReadHeadHexPreview(
+    kernelPath: string,
+    signal?: AbortSignal,
+  ): Promise<string | null> {
+    try {
+      const download = await this.client.downloadFile({
+        target: { root: this.rootCid, path: kernelPath },
+        range: { start: 0, end: BINARY_HEX_PREVIEW_BYTES - 1 },
+        ...(signal ? { signal } : {}),
+      });
+      const { bytes } = await readBoundedStreamRange(
+        download.stream,
+        0,
+        BINARY_HEX_PREVIEW_BYTES,
+      );
+      return bytes.byteLength > 0
+        ? formatHexDump(bytes, BINARY_HEX_PREVIEW_BYTES)
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
   async inspectRoot(signal?: AbortSignal): Promise<InspectRootResponse> {
     const effectiveSignal = this.resolveSignal(signal);
     const inspected = await this.client.content.inspect(
@@ -425,6 +448,14 @@ export class BundleInspectorService {
         ? input.offset + actualLength < totalLength
         : streamHadMore || decoded.consumedBytes < sliceBytes.byteLength;
 
+    let hexPreview: string | null = null;
+    if (decoded.encoding === "binary") {
+      hexPreview =
+        input.offset === 0
+          ? formatHexDump(finalBytes, BINARY_HEX_PREVIEW_BYTES)
+          : await this.tryReadHeadHexPreview(kernelPath, effectiveSignal);
+    }
+
     return {
       rootCid: this.rootCid,
       path: relPath,
@@ -441,10 +472,7 @@ export class BundleInspectorService {
         finalBytes.byteOffset,
         finalBytes.byteLength,
       ).toString("base64"),
-      hexPreview:
-        decoded.encoding === "binary" && input.offset === 0
-          ? formatHexDump(finalBytes, BINARY_HEX_PREVIEW_BYTES)
-          : null,
+      hexPreview,
       truncated,
       nextOffset: truncated ? input.offset + actualLength : null,
     };

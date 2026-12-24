@@ -358,6 +358,81 @@ describe("BundleInspectorService", { tags: ["unit", "mock"] }, () => {
     );
     expect(multiSlice.totalLength).toBeNull();
     expect(multiSlice.text).toBe("hi!");
+
+    // WI111 regression: 16384 ASCII 'A' bytes then NUL -> offset 16384 slice
+    // detects binary and populates hexPreview with the first 256 bytes of the file.
+    const lateBinaryBytes = new Uint8Array(16_385);
+    lateBinaryBytes.fill(0x41, 0, 16_384);
+    lateBinaryBytes[16_384] = 0x00;
+    const lateBinaryClient = createMockKernelClient({
+      content: {
+        inspect: vi.fn(() =>
+          Promise.resolve({
+            rootCid: SAMPLE_CID,
+            cid: "bafkreilatebin",
+            node: {
+              kind: "file" as const,
+              size: String(lateBinaryBytes.length),
+            },
+          }),
+        ),
+        list: vi.fn(),
+        stat: vi.fn(),
+      } as unknown as InspectorKernelClient["content"],
+      downloadFile: vi.fn(
+        (opts: Parameters<InspectorKernelClient["downloadFile"]>[0]) => {
+          const range =
+            opts.range &&
+            typeof opts.range === "object" &&
+            "start" in opts.range
+              ? opts.range
+              : undefined;
+          const start = range ? Number(range.start) : 0;
+          const end = Math.min(
+            range?.end !== undefined
+              ? Number(range.end)
+              : lateBinaryBytes.length - 1,
+            lateBinaryBytes.length - 1,
+          );
+          const chunk = lateBinaryBytes.subarray(start, end + 1);
+          return Promise.resolve({
+            status: 206 as const,
+            rootCid: SAMPLE_CID,
+            nodeCid: "bafkreilatebin",
+            etag: '"e-latebin"',
+            acceptRanges: "bytes",
+            contentLength: chunk.length,
+            contentRange: `bytes ${String(start)}-${String(end)}/${String(lateBinaryBytes.length)}`,
+            stream: Readable.from([Buffer.from(chunk)]),
+          });
+        },
+      ),
+    });
+    const lateBinarySvc = new BundleInspectorService({
+      client: lateBinaryClient,
+      rootCid: SAMPLE_CID,
+    });
+    const firstChunk = await lateBinarySvc.readSlice({
+      path: "late.dat",
+      offset: 0,
+      length: 16_384,
+    });
+    expect(firstChunk.encoding).toBe("utf-8");
+    expect(firstChunk.hexPreview).toBeNull();
+    expect(firstChunk.nextOffset).toBe(16_384);
+
+    const secondChunk = await lateBinarySvc.readSlice({
+      path: "late.dat",
+      offset: 16_384,
+      length: 16_384,
+    });
+    expect(secondChunk.encoding).toBe("binary");
+    expect(secondChunk.text).toBeNull();
+    expect(secondChunk.hexPreview).not.toBeNull();
+    expect(secondChunk.hexPreview).toContain(
+      "00000000  41 41 41 41 41 41 41 41  41 41 41 41 41 41 41 41  |AAAAAAAAAAAAAAAA|",
+    );
+    expect(secondChunk.hexPreview).toContain("000000f0");
     expect(eof.nextOffset).toBeNull();
 
     // Binary file hex preview at offset 0
