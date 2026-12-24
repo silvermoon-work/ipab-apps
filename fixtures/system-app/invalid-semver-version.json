@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "name": "bad-version-app",
+  "version": "v1.0",
+  "kernelAbi": "^1.0.0",
+  "bindings": []
+}

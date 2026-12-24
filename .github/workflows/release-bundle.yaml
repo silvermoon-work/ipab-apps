@@ -5,6 +5,7 @@ on:
       - "system-console@*"
       - "template-viewer@*"
       - "webapp-viewer@*"
+      - "wiki-viewer@*"
   workflow_dispatch:
     inputs:
       target:
@@ -15,6 +16,7 @@ on:
           - system-console
           - template-viewer
           - webapp-viewer
+          - wiki-viewer
       version:
         description: Target version (e.g. 0.1.0-rc.1)
         required: true
@@ -70,6 +72,9 @@ jobs:
               ;;
             webapp-viewer)
               ASSET="app.webapp-viewer.car"
+              ;;
+            wiki-viewer)
+              ASSET="app.wiki-viewer.car"
               ;;
             *)
               echo "::error::Unsupported release target: $TARGET"

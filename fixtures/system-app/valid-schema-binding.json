@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "name": "template-viewer",
+  "version": "1.0.0",
+  "kernelAbi": "^1.0.0",
+  "bindings": [
+    {
+      "kind": "schema",
+      "schemaCid": "bafyreieosvcalrhqa3brr3zmxuoryztfmqez2y5ugb37kgrsamvq6n6v5u"
+    }
+  ]
+}

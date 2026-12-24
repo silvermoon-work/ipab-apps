@@ -1,0 +1,8 @@
+{
+  "format": 1,
+  "name": "extra-field-app",
+  "version": "1.0.0",
+  "kernelAbi": "^1.0.0",
+  "unknownFlag": true,
+  "bindings": []
+}

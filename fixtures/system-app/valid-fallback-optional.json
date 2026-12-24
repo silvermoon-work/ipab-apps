@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "name": "fallback-viewer",
+  "version": "0.2.0-rc.1",
+  "kernelAbi": ">=1.0.0 <2.0.0",
+  "minKernelVersion": "0.3.1-rc.0",
+  "l1ApiVersion": "^1.0.0",
+  "bindings": [
+    {
+      "kind": "fallback"
+    }
+  ]
+}

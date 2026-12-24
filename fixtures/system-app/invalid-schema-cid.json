@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "name": "bad-cid-app",
+  "version": "1.0.0",
+  "kernelAbi": "^1.0.0",
+  "bindings": [
+    {
+      "kind": "schema",
+      "schemaCid": "not-a-valid-cid"
+    }
+  ]
+}
