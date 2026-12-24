@@ -62,6 +62,11 @@ export function isMarkdownPath(path: string): boolean {
   return lower.endsWith(".md") || lower.endsWith(".markdown");
 }
 
+export function isMarkdownContentType(contentType: string): boolean {
+  const mime = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
+  return mime === "text/markdown";
+}
+
 export function isYamlPath(path: string): boolean {
   const lower = path.toLowerCase();
   return lower.endsWith(".yaml") || lower.endsWith(".yml");
@@ -489,9 +494,12 @@ export async function loadWikiBundle(
   }
 
   // Single-document Markdown mode
-  if (!isMarkdownPath(entryPath)) {
+  if (
+    !isMarkdownPath(entryPath) &&
+    !isMarkdownContentType(bundle.type.contentType)
+  ) {
     throw new Error(
-      `Unsupported entry file "${entryPath}": expected wiki.yaml or a Markdown (.md/.markdown) document.`,
+      `Unsupported entry file "${entryPath}": expected wiki.yaml, a Markdown (.md/.markdown) document, or a text/markdown bundle.`,
     );
   }
 

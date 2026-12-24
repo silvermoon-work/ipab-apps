@@ -117,11 +117,12 @@ jobs:
           ASSET: ${{ steps.meta.outputs.asset }}
           COMMIT: ${{ github.sha }}
         run: |
-          node -e '
-            const { spawnSync } = require("node:child_process");
-            const { createHash } = require("node:crypto");
-            const { readFileSync, writeFileSync, mkdtempSync, rmSync } = require("node:fs");
-            const { join } = require("node:path");
+          node --input-type=module -e '
+            import { spawnSync } from "node:child_process";
+            import { createHash } from "node:crypto";
+            import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+            import { join } from "node:path";
+            import { verifyReleaseCar } from "./scripts/lib/verify-release-car.mjs";
 
             const carPath = join(".release-artifacts", process.env.ASSET);
             const work = mkdtempSync(join(process.cwd(), ".ipab-inspect-"));
@@ -140,13 +141,21 @@ jobs:
               if (!inspected.cid) {
                 throw new Error("ipab bundle inspect did not return a root cid");
               }
+              const verified = await verifyReleaseCar({
+                carPath,
+                expectedCid: inspected.cid,
+                expectedName: process.env.TARGET,
+                expectedVersion: process.env.VERSION,
+              });
               const sha256 = createHash("sha256").update(readFileSync(carPath)).digest("hex");
               const manifest = {
                 id: process.env.TARGET,
                 tag: process.env.TAG,
                 version: process.env.VERSION,
                 asset: process.env.ASSET,
-                cid: inspected.cid,
+                cid: verified.cid,
+                entry: verified.entry,
+                systemApp: verified.systemApp,
                 sha256,
                 commit: process.env.COMMIT,
               };
@@ -154,7 +163,6 @@ jobs:
               writeFileSync(outPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
               console.log(JSON.stringify(manifest, null, 2));
               if (process.env.GITHUB_OUTPUT) {
-                const { appendFileSync } = require("node:fs");
                 appendFileSync(process.env.GITHUB_OUTPUT, `cid=${manifest.cid}\nsha256=${manifest.sha256}\n`);
               }
             } finally {

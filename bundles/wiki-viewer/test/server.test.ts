@@ -730,7 +730,7 @@ describe(
           createMemoryBundleReader({
             cid: SINGLE_CID,
             typeCid: mdTypeCid,
-            type: markdownBundleType,
+            type: { ...markdownBundleType, contentType: "text/plain" },
             entry: "data.txt",
             title: "Unsupported",
             files: { "data.txt": "plain" },
@@ -813,6 +813,141 @@ describe(
       const defaultStore = new WikiPageChunkStore();
       const defEntry = defaultStore.put("x.md", 0, "abc");
       expect(defaultStore.readPart(defEntry.contentKey, 0).part).toBe(0);
+    });
+
+    it("WI95: keeps mode='wiki' and protects wiki.yaml for a one-page wiki.yaml bundle", async () => {
+      const wikiTypeCid = (await encodeSchema(wikiBundleType)).cid.toString();
+      const bundles = new Map<string, ViewerBundleReader>([
+        [
+          WIKI_CID,
+          createMemoryBundleReader({
+            cid: WIKI_CID,
+            typeCid: wikiTypeCid,
+            type: wikiBundleType,
+            entry: "wiki.yaml",
+            title: "Solo Wiki",
+            files: {
+              "wiki.yaml": [
+                "title: Solo Wiki",
+                "home: index.md",
+                "nav:",
+                "  - group: Main",
+                "    items:",
+                "      - index.md",
+              ].join("\n"),
+              "index.md": "# Solo Page\nOnly one page.\n",
+            },
+          }),
+        ],
+      ]);
+      const storage = createMemoryStorage(bundles);
+      const session = await createEditableViewerSession({
+        viewer: createWikiViewerDefinition({ readAsset: createStubUiAssets() }),
+        storage,
+        bundleCid: WIKI_CID,
+        readOnly: false,
+      });
+      try {
+        expect(session.model.mode).toBe("wiki");
+        expect(Object.keys(session.model.pages)).toEqual(["index.md"]);
+        await expect(
+          session.apply("update_page", {
+            path: "wiki.yaml",
+            content: "title: Hacked\n",
+            expectedRevision: 0,
+          }),
+        ).rejects.toThrow(/wiki\.yaml/i);
+        await session.apply("update_page", {
+          path: "index.md",
+          content: "# Solo Page\nUpdated.\n",
+          expectedRevision: 0,
+        });
+        const saved = await session.save();
+        expect(saved.status).toBe("saved");
+        expect(storage.lastPatch?.["index.md"]).toBeInstanceOf(Uint8Array);
+        expect(storage.lastPatch?.["wiki.yaml"]).toBeUndefined();
+      } finally {
+        await session.close();
+      }
+    });
+
+    it("WI96: accepts extensionless README typed text/markdown (including parameters) and rejects text/plain", async () => {
+      const mdTypeCid = (await encodeSchema(markdownBundleType)).cid.toString();
+      const parameterizedMdType = {
+        ...markdownBundleType,
+        contentType: "text/markdown; charset=utf-8",
+      };
+      const plainTextType = {
+        ...markdownBundleType,
+        contentType: "text/plain",
+      };
+
+      // Extensionless README with text/markdown loads, edits, and saves in single mode
+      const bundles = new Map<string, ViewerBundleReader>([
+        [
+          SINGLE_CID,
+          createMemoryBundleReader({
+            cid: SINGLE_CID,
+            typeCid: mdTypeCid,
+            type: markdownBundleType,
+            entry: "README",
+            title: "Extensionless Doc",
+            files: { README: "# Extensionless\nInitial body.\n" },
+          }),
+        ],
+      ]);
+      const storage = createMemoryStorage(bundles);
+      const session = await createEditableViewerSession({
+        viewer: createWikiViewerDefinition({ readAsset: createStubUiAssets() }),
+        storage,
+        bundleCid: SINGLE_CID,
+        readOnly: false,
+      });
+      try {
+        expect(session.model.mode).toBe("single");
+        expect(session.model.entryPath).toBe("README");
+        expect(session.model.initialPage?.bodyContent).toContain(
+          "Initial body.",
+        );
+        await session.apply("update_page", {
+          path: "README",
+          content: "# Extensionless\nUpdated body.\n",
+          expectedRevision: 0,
+        });
+        const saved = await session.save();
+        expect(saved.status).toBe("saved");
+        expect(storage.lastPatch?.README).toBeInstanceOf(Uint8Array);
+      } finally {
+        await session.close();
+      }
+
+      // Extensionless README with parameterized text/markdown; charset=utf-8 also loads
+      const paramModel = await loadWikiBundle(
+        createMemoryBundleReader({
+          cid: SINGLE_CID,
+          typeCid: mdTypeCid,
+          type: parameterizedMdType,
+          entry: "README",
+          title: "Parameterized Doc",
+          files: { README: "# Parameterized\n" },
+        }),
+      );
+      expect(paramModel.mode).toBe("single");
+      expect(paramModel.entryPath).toBe("README");
+
+      // Extensionless README with text/plain is still rejected
+      await expect(
+        loadWikiBundle(
+          createMemoryBundleReader({
+            cid: SINGLE_CID,
+            typeCid: mdTypeCid,
+            type: plainTextType,
+            entry: "README",
+            title: "Plain Text",
+            files: { README: "not markdown" },
+          }),
+        ),
+      ).rejects.toThrow(/Unsupported entry file/i);
     });
   },
 );

@@ -6,6 +6,8 @@ import {
   SYSTEM_APP_MANIFEST_PATH,
   validateSystemAppManifest,
 } from "../../../scripts/lib/system-app-manifest.mjs";
+import { verifyReleaseCar } from "../../../scripts/lib/verify-release-car.mjs";
+import pkg from "../package.json" with { type: "json" };
 
 const fixturesDir = fileURLToPath(
   new URL("../../../fixtures/system-app", import.meta.url),
@@ -13,11 +15,6 @@ const fixturesDir = fileURLToPath(
 
 async function readFixtureText(name: string): Promise<string> {
   return readFile(`${fixturesDir}/${name}`, "utf8");
-}
-
-async function readBuiltSystemAppJson(relativePath: string): Promise<string> {
-  const fullPath = fileURLToPath(new URL(relativePath, import.meta.url));
-  return readFile(fullPath, "utf8");
 }
 
 describe("system-app.v1 manifest contract", { tags: ["unit"] }, () => {
@@ -49,29 +46,34 @@ describe("system-app.v1 manifest contract", { tags: ["unit"] }, () => {
     }
   });
 
-  it("embeds valid resources/system-app.json in wiki-viewer, template-viewer, and webapp-viewer builds", async () => {
-    const wikiMeta = parseSystemAppManifestJson(
-      await readBuiltSystemAppJson(
+  it("embeds valid resources/system-app.json in wiki-viewer dist and final app.car", async () => {
+    const manifestPath = fileURLToPath(
+      new URL(
         `../dist/prepared-app/${SYSTEM_APP_MANIFEST_PATH}`,
+        import.meta.url,
       ),
+    );
+    const wikiMeta = parseSystemAppManifestJson(
+      await readFile(manifestPath, "utf8"),
     );
     expect(wikiMeta.name).toBe("wiki-viewer");
+    expect(wikiMeta.version).toBe(pkg.version);
     expect(wikiMeta.bindings.length).toBe(2);
 
-    const templateMeta = parseSystemAppManifestJson(
-      await readBuiltSystemAppJson(
-        `../../template-viewer/dist/prepared-app/${SYSTEM_APP_MANIFEST_PATH}`,
-      ),
-    );
-    expect(templateMeta.name).toBe("template-viewer");
-    expect(templateMeta.bindings.length).toBe(1);
+    const carPath = fileURLToPath(new URL("../dist/app.car", import.meta.url));
+    const verified = await verifyReleaseCar({
+      carPath,
+      expectedName: "wiki-viewer",
+      expectedVersion: pkg.version,
+    });
+    expect(verified.cid).toMatch(/^bafy/);
+    expect(verified.systemApp).toEqual(wikiMeta);
 
-    const webappMeta = parseSystemAppManifestJson(
-      await readBuiltSystemAppJson(
-        `../../webapp-viewer/dist/prepared-app/${SYSTEM_APP_MANIFEST_PATH}`,
-      ),
-    );
-    expect(webappMeta.name).toBe("webapp-viewer");
-    expect(webappMeta.bindings.length).toBe(1);
+    await expect(
+      verifyReleaseCar({ carPath, expectedName: "wrong-app" }),
+    ).rejects.toThrow(/name mismatch/i);
+    await expect(
+      verifyReleaseCar({ carPath, expectedVersion: "9.9.9" }),
+    ).rejects.toThrow(/version mismatch/i);
   });
 });

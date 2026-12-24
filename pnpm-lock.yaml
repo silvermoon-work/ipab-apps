@@ -207,6 +207,9 @@ catalogs:
     '@ipab/viewer-sdk':
       specifier: 0.3.0-rc.0
       version: 0.3.0-rc.0
+    '@ipld/car':
+      specifier: 5.4.6
+      version: 5.4.6
     '@modelcontextprotocol/sdk':
       specifier: 1.32.2
       version: 1.32.2
@@ -284,6 +287,9 @@ importers:
       '@ipab/app-sdk':
         specifier: 'catalog:'
         version: 0.2.0-rc.0
+      '@ipab/bundle':
+        specifier: 'catalog:'
+        version: 0.2.0(supports-color@10.2.2)
       '@ipab/bundle-builder':
         specifier: 'catalog:'
         version: 0.2.0(supports-color@10.2.2)
@@ -293,6 +299,9 @@ importers:
       '@ipab/kernel-client':
         specifier: 'catalog:'
         version: 0.3.0
+      '@ipld/car':
+        specifier: 'catalog:'
+        version: 5.4.6
       '@modelcontextprotocol/sdk':
         specifier: 'catalog:'
         version: 1.32.2(supports-color@10.2.2)(zod@4.6.7)

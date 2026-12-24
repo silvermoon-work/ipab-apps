@@ -1013,4 +1013,53 @@ describe("web/WikiApp", { tags: ["unit"] }, () => {
     });
     expect(host.textContent).toContain("Failed to load page: non-error-read");
   });
+
+  it("WI95: hides sidebar, toggle, breadcrumb, backlinks, and pager for a one-page wiki.yaml model", async () => {
+    const onePageWikiModel: WikiModel = {
+      ...wikiModel,
+      mode: "wiki",
+      nav: [
+        {
+          group: "Guides",
+          items: [{ path: "index.md", title: "Home" }],
+        },
+      ],
+      pages: {
+        "index.md": {
+          ...wikiModel.pages["index.md"]!,
+          outgoingLinks: [],
+          backlinks: [],
+          prevPath: null,
+          nextPath: null,
+        },
+      },
+      orderedPaths: ["index.md"],
+      initialPage: {
+        ...wikiModel.initialPage!,
+        backlinks: [],
+        prevPath: null,
+        nextPath: null,
+      },
+    };
+    const mock = createMockRuntime(onePageWikiModel);
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+
+    await act(async () => {
+      root!.render(createElement(WikiApp, { runtime: mock.runtime }));
+      await Promise.resolve();
+    });
+
+    expect(host.querySelector(".wiki-mode-single")).not.toBeNull();
+    expect(host.querySelector(".wiki-sidebar")).toBeNull();
+    expect(
+      Array.from(host.querySelectorAll("button")).find(
+        (b) => b.getAttribute("aria-label") === "Toggle sidebar",
+      ),
+    ).toBeUndefined();
+    expect(host.querySelector(".wiki-breadcrumb")).toBeNull();
+    expect(host.querySelector(".wiki-backlinks")).toBeNull();
+    expect(host.querySelector(".wiki-pager")).toBeNull();
+  });
 });

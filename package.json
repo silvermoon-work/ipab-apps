@@ -36,9 +36,11 @@
   "devDependencies": {
     "@eslint/js": "catalog:",
     "@ipab/app-sdk": "catalog:",
+    "@ipab/bundle": "catalog:",
     "@ipab/bundle-builder": "catalog:",
     "@ipab/kernel": "catalog:",
     "@ipab/kernel-client": "catalog:",
+    "@ipld/car": "catalog:",
     "@modelcontextprotocol/sdk": "catalog:",
     "@types/node": "catalog:",
     "@types/react": "catalog:",

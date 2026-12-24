@@ -211,7 +211,10 @@ export function WikiApp({ runtime }: WikiAppProps) {
   const lastPublishedViewKeyRef = useRef<string>("");
   const loadSeqRef = useRef<number>(0);
 
-  const isSingleMode = model?.mode === "single";
+  // Derive single-page chrome from page count without changing model.mode persistence.
+  const isSingleMode =
+    model !== null &&
+    (model.mode === "single" || Object.keys(model.pages).length <= 1);
   const viewState = useMemo(
     () => readViewState(sessionState.meta.viewState),
     [sessionState.meta.viewState],
