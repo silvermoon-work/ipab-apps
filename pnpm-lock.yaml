@@ -195,6 +195,9 @@ catalogs:
     '@ipab/bundle-builder':
       specifier: 0.2.0
       version: 0.2.0
+    '@ipab/host-client':
+      specifier: 0.3.0-rc.0
+      version: 0.3.0-rc.0
     '@ipab/kernel':
       specifier: 0.3.1-rc.0
       version: 0.3.1-rc.0
@@ -362,6 +365,9 @@ importers:
       '@ipab/app-sdk':
         specifier: 'catalog:'
         version: 0.2.0-rc.0
+      '@ipab/host-client':
+        specifier: 'catalog:'
+        version: 0.3.0-rc.0
       '@ipab/kernel-client':
         specifier: 'catalog:'
         version: 0.3.0
@@ -916,6 +922,10 @@ packages:
 
   '@ipab/bundle@0.2.0':
     resolution: {integrity: sha512-ScYnchwSQERF2R9NOsxp6zX2UzwY3eZpKnhzM+BMHsXB5SoD5xr6s8CeS6r24S2czeOC526XICWriAP3+U79Bw==}
+    engines: {node: '>=22.20.0'}
+
+  '@ipab/host-client@0.3.0-rc.0':
+    resolution: {integrity: sha512-XtEJ0rASqWL5rW+L4mpn7T7BV/+pinim0Gtbbvox1OiY/9QmPPBpiQGR/el6wCBK4E8bM86sAba6PIts8vArpg==}
     engines: {node: '>=22.20.0'}
 
   '@ipab/ipfs-store@0.1.0':
@@ -3617,6 +3627,8 @@ snapshots:
     transitivePeerDependencies:
       - encoding
       - supports-color
+
+  '@ipab/host-client@0.3.0-rc.0': {}
 
   '@ipab/ipfs-store@0.1.0(supports-color@10.2.2)':
     dependencies:

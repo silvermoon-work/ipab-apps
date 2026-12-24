@@ -10,6 +10,13 @@ import type {
   ContentBrowseRequest,
   ContentBrowseResponse,
   KernelOverviewResponse,
+  L1ActivitiesRequest,
+  L1ActivitiesResponse,
+  L1AppsBindingsRequest,
+  L1AppsBindingsResponse,
+  L1HostStatusResponseDto,
+  L1ServicesRequest,
+  L1ServicesResponse,
   SessionActionResponse,
   SessionKillRequest,
   SessionQueryRequest,
@@ -90,6 +97,26 @@ export class McpConsoleClient implements ConsoleClientPort {
 
   trustOverview(request: TrustOverviewRequest): Promise<TrustOverviewResponse> {
     return this.call<TrustOverviewResponse>("trust_overview", { ...request });
+  }
+
+  l1HostStatus(): Promise<L1HostStatusResponseDto> {
+    return this.call<L1HostStatusResponseDto>("l1_host_status", {});
+  }
+
+  l1Services(request: L1ServicesRequest): Promise<L1ServicesResponse> {
+    return this.call<L1ServicesResponse>("l1_services", { ...request });
+  }
+
+  l1Activities(request: L1ActivitiesRequest): Promise<L1ActivitiesResponse> {
+    return this.call<L1ActivitiesResponse>("l1_activities", { ...request });
+  }
+
+  l1AppsBindings(
+    request?: L1AppsBindingsRequest,
+  ): Promise<L1AppsBindingsResponse> {
+    return this.call<L1AppsBindingsResponse>("l1_apps_bindings", {
+      ...(request ?? {}),
+    });
   }
 }
 

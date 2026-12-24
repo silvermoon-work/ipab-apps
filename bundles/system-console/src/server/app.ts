@@ -22,6 +22,10 @@ import {
   ConsoleToolError,
   contentBrowseInputSchema,
   emptyInputSchema,
+  l1ActivitiesInputSchema,
+  l1AppsBindingsInputSchema,
+  l1HostStatusInputSchema,
+  l1ServicesInputSchema,
   MCP_CONSOLE_ASSET_PATH,
   sessionKillInputSchema,
   sessionQueryInputSchema,
@@ -30,12 +34,19 @@ import {
   uiAssetChunkInputSchema,
   type UiAssetChunkResponse,
 } from "../shared/model.js";
+import { MAX_MCP_PAYLOAD_BYTES, jsonUtf8ByteLength } from "../shared/redact.js";
 import {
   ConsoleEventTracker,
   SystemConsoleService,
   classifyKernelError,
   combineAbortSignals,
 } from "./host.js";
+import {
+  L1EventTracker,
+  SystemConsoleL1Service,
+  createReadOnlyL1Client,
+  deriveL1EndpointFromKernelEndpoint,
+} from "./l1.js";
 
 export type UiAssetReader = (
   path: string,
@@ -229,6 +240,13 @@ export function createLocalAppAssetReader(
 }
 
 function okResult(structuredContent: object): McpAppToolResult {
+  const bytes = jsonUtf8ByteLength(structuredContent);
+  if (bytes > MAX_MCP_PAYLOAD_BYTES) {
+    throw new ConsoleToolError(
+      "LIMIT_EXCEEDED",
+      `Tool response payload (${String(bytes)} UTF-8 bytes) exceeds MCP frame limit (${String(MAX_MCP_PAYLOAD_BYTES)} bytes). Use smaller pagination limits.`,
+    );
+  }
   return {
     content: [],
     structuredContent: structuredContent as Record<string, unknown>,
@@ -250,13 +268,14 @@ function errorResult(cause: unknown, signal?: AbortSignal): McpAppToolResult {
 
 export interface CreateSystemConsoleMcpServerOptions {
   readonly service: SystemConsoleService;
+  readonly l1Service?: SystemConsoleL1Service;
   readonly readAppAsset?: ReadAppAsset;
 }
 
 export function createSystemConsoleMcpServer(
   options: CreateSystemConsoleMcpServerOptions,
 ): McpServer {
-  const { service, readAppAsset } = options;
+  const { service, l1Service, readAppAsset } = options;
 
   const mcpApp = defineMcpApp({
     serverInfo: {
@@ -294,11 +313,15 @@ export function createSystemConsoleMcpServer(
       {
         name: "console_events",
         description:
-          "Read current kernel event invalidation versions and stream health.",
+          "Read current kernel and L1 host event invalidation versions and stream health.",
         inputSchema: emptyInputSchema,
         visibility: ["app"],
         annotations: { readOnlyHint: true, openWorldHint: false },
-        handler: () => okResult(service.events()),
+        handler: () =>
+          okResult({
+            ...service.events(),
+            ...(l1Service ? { l1: l1Service.eventsSnapshot() } : {}),
+          }),
       },
       {
         name: "content_browse",
@@ -406,6 +429,133 @@ export function createSystemConsoleMcpServer(
         },
       },
       {
+        name: "l1_host_status",
+        description:
+          "Read-only L1 Host status: watchdog, gateway/remote endpoint state, trustUnavailable, shutdownFence, and L1 event stream health.",
+        inputSchema: l1HostStatusInputSchema,
+        visibility: ["model", "app"],
+        annotations: { readOnlyHint: true, openWorldHint: false },
+        handler: async (_input, toolCtx) => {
+          try {
+            if (!l1Service) {
+              return okResult({
+                available: false,
+                reason: "L1 Host service is not configured.",
+                events: {
+                  available: false,
+                  mode: "unavailable",
+                  version: 0,
+                  connected: false,
+                  stale: false,
+                  servicesVersion: 0,
+                  activitiesVersion: 0,
+                  gatewayVersion: 0,
+                  lastCursor: null,
+                  lastEventAt: null,
+                  lastError: "L1 Host service is not configured.",
+                },
+                checkedAt: new Date().toISOString(),
+              });
+            }
+            return okResult(await l1Service.hostStatus(toolCtx.signal));
+          } catch (cause) {
+            return errorResult(cause, toolCtx.signal);
+          }
+        },
+      },
+      {
+        name: "l1_services",
+        description:
+          "Read-only L1 Host Services observability: paginated list or inspect one service (enabled, authorized, desired, runtime, backoff, activeRun).",
+        inputSchema: l1ServicesInputSchema,
+        visibility: ["model", "app"],
+        annotations: { readOnlyHint: true, openWorldHint: false },
+        handler: async (input, toolCtx) => {
+          try {
+            const parsed = l1ServicesInputSchema.parse(input);
+            if (!l1Service) {
+              return okResult(
+                parsed.action === "inspect"
+                  ? {
+                      action: "inspect",
+                      available: false,
+                      serviceId: parsed.serviceId,
+                      reason: "L1 Host service is not configured.",
+                      checkedAt: new Date().toISOString(),
+                    }
+                  : {
+                      action: "list",
+                      available: false,
+                      reason: "L1 Host service is not configured.",
+                      checkedAt: new Date().toISOString(),
+                    },
+              );
+            }
+            return okResult(await l1Service.services(parsed, toolCtx.signal));
+          } catch (cause) {
+            return errorResult(cause, toolCtx.signal);
+          }
+        },
+      },
+      {
+        name: "l1_activities",
+        description:
+          "Read-only L1 Host Activities and Handoff Notes observability: list, inspect, read_logs, note_history, or bounded read-only wait.",
+        inputSchema: l1ActivitiesInputSchema,
+        visibility: ["model", "app"],
+        annotations: { readOnlyHint: true, openWorldHint: false },
+        handler: async (input, toolCtx) => {
+          try {
+            const parsed = l1ActivitiesInputSchema.parse(input);
+            if (!l1Service) {
+              return okResult(
+                parsed.action === "list"
+                  ? {
+                      action: "list",
+                      available: false,
+                      reason: "L1 Host service is not configured.",
+                      checkedAt: new Date().toISOString(),
+                    }
+                  : {
+                      action: parsed.action,
+                      available: false,
+                      activityId: parsed.activityId,
+                      reason: "L1 Host service is not configured.",
+                      checkedAt: new Date().toISOString(),
+                    },
+              );
+            }
+            return okResult(await l1Service.activities(parsed, toolCtx.signal));
+          } catch (cause) {
+            return errorResult(cause, toolCtx.signal);
+          }
+        },
+      },
+      {
+        name: "l1_apps_bindings",
+        description:
+          "Read-only L0 namespace scan of registered Apps (/ipab/apps/*) and Schema Bindings (/ipab/open/* + fallback) under one pinned headCid.",
+        inputSchema: l1AppsBindingsInputSchema,
+        visibility: ["model", "app"],
+        annotations: { readOnlyHint: true, openWorldHint: false },
+        handler: async (input, toolCtx) => {
+          try {
+            const parsed = l1AppsBindingsInputSchema.parse(input);
+            if (!l1Service) {
+              throw new ConsoleToolError(
+                "INTERNAL_ERROR",
+                "Apps & Bindings service is not configured.",
+              );
+            }
+            return okResult(
+              await l1Service.appsBindings(parsed, toolCtx.signal),
+            );
+          } catch (cause) {
+            return errorResult(cause, toolCtx.signal);
+          }
+        },
+      },
+      {
         name: "ui_asset_chunk",
         description: "Read a fixed build-time UI asset chunk.",
         inputSchema: uiAssetChunkInputSchema,
@@ -438,6 +588,7 @@ export function createSystemConsoleMcpServer(
 
 export function createSystemConsoleKernelApp(): KernelApp {
   let activeTracker: ConsoleEventTracker | undefined;
+  let activeL1Tracker: L1EventTracker | undefined;
   return createMcpKernelApp({
     createServer: async (ctx) => {
       const parsedAppCid = parseConsoleArgv(ctx.argv, ctx.appCid);
@@ -472,14 +623,39 @@ export function createSystemConsoleKernelApp(): KernelApp {
         appCid,
         events: activeTracker,
       });
+
+      const l1Endpoint = deriveL1EndpointFromKernelEndpoint(
+        process.env["IPAB_KERNEL_ENDPOINT"],
+      );
+      const l1Client = l1Endpoint ? createReadOnlyL1Client(l1Endpoint) : null;
+      activeL1Tracker = new L1EventTracker({
+        signal: ctx.kernel.signal,
+        available: l1Client !== null,
+        onDiagnostic: (message) => {
+          process.stderr.write(`[system-console] ${message}\n`);
+        },
+      });
+      if (l1Client) {
+        activeL1Tracker.start(l1Client);
+      }
+      const l1Service = new SystemConsoleL1Service({
+        kernelClient: ctx.kernel.client,
+        l1Client,
+        l1Events: activeL1Tracker,
+        signal: ctx.kernel.signal,
+      });
+
       return createSystemConsoleMcpServer({
         service,
+        l1Service,
         readAppAsset,
       });
     },
     onStop: async () => {
       await activeTracker?.stop();
+      await activeL1Tracker?.waitForExit();
       activeTracker = undefined;
+      activeL1Tracker = undefined;
     },
   });
 }

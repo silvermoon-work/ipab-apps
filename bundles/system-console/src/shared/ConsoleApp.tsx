@@ -1,6 +1,12 @@
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  L1ActivitiesPanel,
+  L1AppsBindingsPanel,
+  L1GatewayPanel,
+  L1ServicesPanel,
+} from "./L1Panels.js";
+import {
   joinContentPath,
   type ConsoleClientPort,
   type ConsoleEventsState,
@@ -16,10 +22,12 @@ import {
   type TrustInspectResponse,
   type TrustListDecisionsResponse,
 } from "./model.js";
+import { computeBackoffDelayMs } from "./redact.js";
 
 export interface ConsoleAppProps {
   readonly client: ConsoleClientPort;
   readonly pollIntervalMs?: number;
+  readonly enableActivityWaitLoop?: boolean;
 }
 
 function errorMessage(cause: unknown): string {
@@ -50,6 +58,7 @@ function formatProcessState(process: Process): string {
 export function ConsoleApp({
   client,
   pollIntervalMs = 2_000,
+  enableActivityWaitLoop = true,
 }: ConsoleAppProps): ReactNode {
   const [activeTab, setActiveTab] = useState<ConsoleTabId>("kernel");
 
@@ -64,7 +73,17 @@ export function ConsoleApp({
     content: 0,
     sessions: 0,
     trust: 0,
+    l1Services: 0,
+    l1Activities: 0,
+    l1Gateway: 0,
   });
+
+  // Independent L1 tab refresh tokens
+  const [servicesRefresh, setServicesRefresh] = useState(0);
+  const [activitiesRefresh, setActivitiesRefresh] = useState(0);
+  const [appsRefresh, setAppsRefresh] = useState(0);
+  const [appsHeadCheckToken, setAppsHeadCheckToken] = useState(0);
+  const [gatewayRefresh, setGatewayRefresh] = useState(0);
 
   // Content browser
   const [pinnedRoot, setPinnedRoot] = useState<string>("");
@@ -442,6 +461,12 @@ export function ConsoleApp({
   useEffect(() => {
     if (pollIntervalMs <= 0) return;
     const timer = setInterval(() => {
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "hidden"
+      ) {
+        return;
+      }
       void client
         .events()
         .then((next) => {
@@ -450,19 +475,40 @@ export function ConsoleApp({
           const contentChanged = next.contentVersion !== prev.content;
           const sessionsChanged = next.sessionsVersion !== prev.sessions;
           const trustChanged = next.trustVersion !== prev.trust;
+          const l1ServicesChanged =
+            (next.l1?.servicesVersion ?? 0) !== prev.l1Services;
+          const l1ActivitiesChanged =
+            (next.l1?.activitiesVersion ?? 0) !== prev.l1Activities;
+          const l1GatewayChanged =
+            (next.l1?.gatewayVersion ?? 0) !== prev.l1Gateway;
           lastVersionsRef.current = {
             content: next.contentVersion,
             sessions: next.sessionsVersion,
             trust: next.trustVersion,
+            l1Services: next.l1?.servicesVersion ?? prev.l1Services,
+            l1Activities: next.l1?.activitiesVersion ?? prev.l1Activities,
+            l1Gateway: next.l1?.gatewayVersion ?? prev.l1Gateway,
           };
           if (contentChanged) {
             void loadOverview();
+            if (activeTab === "apps") {
+              setAppsRefresh((n) => n + 1);
+            }
           }
           if (sessionsChanged && activeTab === "sessions") {
             void loadSessions();
           }
           if (trustChanged && activeTab === "trust") {
             void loadTrustInspect();
+          }
+          if (l1ServicesChanged && activeTab === "services") {
+            setServicesRefresh((n) => n + 1);
+          }
+          if (l1ActivitiesChanged && activeTab === "activities") {
+            setActivitiesRefresh((n) => n + 1);
+          }
+          if (l1GatewayChanged && activeTab === "gateway") {
+            setGatewayRefresh((n) => n + 1);
           }
         })
         .catch(() => {
@@ -480,6 +526,84 @@ export function ConsoleApp({
     loadTrustInspect,
     pollIntervalMs,
   ]);
+
+  // Foreground backoff polling (5s -> 60s with +-20% jitter) for L1 tabs:
+  // - Services/Activities/Gateway: Host `/v1/events` proxies Kernel SSE only
+  //   (`packages/host/src/l1-host-api.ts`), so Host-only state changes remain
+  //   uncovered even on healthy SSE.
+  // - Apps & Bindings: Kernel SSE covers Content head updates when healthy, so
+  //   activate foreground backoff head checks only while Kernel SSE is down or
+  //   stale, and stop immediately once Kernel SSE recovers.
+  const l1HostPollActive =
+    (activeTab === "services" ||
+      activeTab === "activities" ||
+      activeTab === "gateway") &&
+    pollIntervalMs > 0;
+  const kernelSseDown =
+    eventsState !== null && (!eventsState.connected || eventsState.stale);
+  const appsFallbackPollActive =
+    activeTab === "apps" && pollIntervalMs > 0 && kernelSseDown;
+  const l1BackoffPollActive = l1HostPollActive || appsFallbackPollActive;
+
+  useEffect(() => {
+    if (!l1BackoffPollActive) return;
+    let cancelled = false;
+    let attempt = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "hidden"
+      ) {
+        return;
+      }
+      const delay = computeBackoffDelayMs(attempt);
+      attempt += 1;
+      timer = setTimeout(() => {
+        if (cancelled) return;
+        if (activeTab === "services") {
+          setServicesRefresh((n) => n + 1);
+        } else if (activeTab === "activities") {
+          setActivitiesRefresh((n) => n + 1);
+        } else if (activeTab === "apps") {
+          setAppsHeadCheckToken((n) => n + 1);
+        } else {
+          setGatewayRefresh((n) => n + 1);
+        }
+        scheduleNext();
+      }, delay);
+    };
+
+    const onVisibilityChange = () => {
+      if (
+        !cancelled &&
+        typeof document !== "undefined" &&
+        document.visibilityState !== "hidden"
+      ) {
+        attempt = 0;
+        if (timer) clearTimeout(timer);
+        scheduleNext();
+      } else if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    scheduleNext();
+
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+    };
+  }, [activeTab, l1BackoffPollActive]);
 
   const switchRoot = useCallback(
     (nextRoot: string) => {
@@ -533,6 +657,11 @@ export function ConsoleApp({
               if (activeTab === "content" && pinnedRoot) {
                 void loadContentDirectory(pinnedRoot, contentPath);
               }
+              if (activeTab === "services") setServicesRefresh((n) => n + 1);
+              if (activeTab === "activities")
+                setActivitiesRefresh((n) => n + 1);
+              if (activeTab === "apps") setAppsRefresh((n) => n + 1);
+              if (activeTab === "gateway") setGatewayRefresh((n) => n + 1);
             }}
           >
             Refresh
@@ -547,6 +676,10 @@ export function ConsoleApp({
             ["content", "Content"],
             ["sessions", "Sessions"],
             ["trust", "Trust"],
+            ["services", "Services"],
+            ["activities", "Activities"],
+            ["apps", "Apps & Bindings"],
+            ["gateway", "Gateway"],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -1198,6 +1331,43 @@ export function ConsoleApp({
               )}
             </div>
           </section>
+        )}
+
+        {activeTab === "services" && (
+          <L1ServicesPanel
+            client={client}
+            refreshToken={servicesRefresh}
+            l1Events={eventsState?.l1 ?? null}
+            hostPollingActive={l1HostPollActive}
+          />
+        )}
+
+        {activeTab === "activities" && (
+          <L1ActivitiesPanel
+            client={client}
+            refreshToken={activitiesRefresh}
+            l1Events={eventsState?.l1 ?? null}
+            hostPollingActive={l1HostPollActive}
+            enableWaitLoop={enableActivityWaitLoop}
+          />
+        )}
+
+        {activeTab === "apps" && (
+          <L1AppsBindingsPanel
+            client={client}
+            refreshToken={appsRefresh}
+            headCheckToken={appsHeadCheckToken}
+            fallbackPollingActive={appsFallbackPollActive}
+          />
+        )}
+
+        {activeTab === "gateway" && (
+          <L1GatewayPanel
+            client={client}
+            refreshToken={gatewayRefresh}
+            l1Events={eventsState?.l1 ?? null}
+            hostPollingActive={l1HostPollActive}
+          />
         )}
       </main>
     </div>

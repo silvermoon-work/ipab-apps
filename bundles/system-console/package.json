@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@ipab/app-sdk": "catalog:",
+    "@ipab/host-client": "catalog:",
     "@ipab/kernel-client": "catalog:",
     "@ipab/mcp-apps-sdk": "catalog:",
     "react": "catalog:",
