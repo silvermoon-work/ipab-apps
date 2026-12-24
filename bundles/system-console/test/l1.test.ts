@@ -2118,4 +2118,101 @@ describe("SystemConsoleL1Service", { tags: ["unit"] }, () => {
     expect(ovLegacy.gateway.members).toEqual([]);
     expect(ovLegacy.gateway.lastSuccessAt).toBeNull();
   });
+
+  it("WI106: defers terminated, timedOut, and reason when locally truncating 21 small events ending in terminal, then resumes through seq 21", async () => {
+    const { client, mocks } = createMockL1Client();
+    const all21Events = Array.from({ length: 21 }, (_, idx) => ({
+      seq: idx + 1,
+      kind: idx === 20 ? "activity.terminated" : "activity.updated",
+      activityId: "act-21",
+      at: `2026-01-01T00:00:${String(idx + 1).padStart(2, "0")}Z`,
+      submissionId: null,
+      reason: idx === 20 ? "terminal event" : `ev-${idx + 1}`,
+    }));
+
+    // Page 1: Host returns 21 small events ending in a terminal event
+    mocks.activityWait.mockResolvedValueOnce({
+      activityId: "act-21",
+      events: all21Events,
+      nextSeq: 21,
+      snapshotTail: 21,
+      hasMore: false,
+      timedOut: true,
+      terminated: true,
+      reason: "activity stopped",
+    });
+
+    // Page 2: Resume from afterSeq=20, snapshotTail=21 returns seq 21 and terminal status
+    mocks.activityWait.mockResolvedValueOnce({
+      activityId: "act-21",
+      events: [all21Events[20]!],
+      nextSeq: 21,
+      snapshotTail: 21,
+      hasMore: false,
+      timedOut: false,
+      terminated: true,
+      reason: "activity stopped",
+    });
+
+    const kernelClient = {
+      kernel: { inspect: vi.fn().mockResolvedValue({ headCid: "bafyhead" }) },
+      content: { list: vi.fn().mockResolvedValue({ entries: [] }) },
+    } as unknown as KernelClient;
+    const ac = new AbortController();
+    const svc = new SystemConsoleL1Service({
+      kernelClient,
+      l1Client: client,
+      l1Events: new L1EventTracker({ available: true, signal: ac.signal }),
+      signal: ac.signal,
+    });
+
+    const page1 = await svc.activities({
+      action: "wait",
+      activityId: "act-21",
+      afterSeq: 0,
+    });
+    expect(page1.available).toBe(true);
+    if (!page1.available || page1.action !== "wait") {
+      throw new Error("expected available wait response");
+    }
+    expect(page1.events).toHaveLength(20);
+    expect(page1.events[0]?.seq).toBe(1);
+    expect(page1.events[19]?.seq).toBe(20);
+    expect(page1.nextSeq).toBe(20);
+    expect(page1.snapshotTail).toBe(21);
+    expect(page1.hasMore).toBe(true);
+    expect(page1.terminated).toBe(false);
+    expect(page1.timedOut).toBe(false);
+    expect(page1.reason).toBeNull();
+
+    const page2 = await svc.activities({
+      action: "wait",
+      activityId: "act-21",
+      afterSeq: page1.nextSeq,
+      snapshotTail: page1.snapshotTail,
+    });
+    expect(mocks.activityWait).toHaveBeenNthCalledWith(
+      2,
+      {
+        activityId: "act-21",
+        afterSeq: 20,
+        snapshotTail: 21,
+        timeoutMs: 2500,
+        maxBytes: 16384,
+      },
+      expect.objectContaining({ signal: expect.any(AbortSignal) as unknown }),
+    );
+    expect(page2.available).toBe(true);
+    if (!page2.available || page2.action !== "wait") {
+      throw new Error("expected available wait response");
+    }
+    expect(page2.events).toHaveLength(1);
+    expect(page2.events[0]?.seq).toBe(21);
+    expect(page2.events[0]?.kind).toBe("activity.terminated");
+    expect(page2.nextSeq).toBe(21);
+    expect(page2.snapshotTail).toBe(21);
+    expect(page2.hasMore).toBe(false);
+    expect(page2.terminated).toBe(true);
+    expect(page2.reason).toBe("activity stopped");
+  });
 });

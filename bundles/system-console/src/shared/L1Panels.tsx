@@ -664,7 +664,7 @@ export function L1ActivitiesPanel({
           });
           void inspectActivity(activityId, false);
         }
-        if (res.terminated) {
+        if (res.terminated && !res.hasMore) {
           setWaitTerminated(true);
           return;
         }
@@ -1011,17 +1011,24 @@ export function L1ActivitiesPanel({
 export interface L1AppsBindingsPanelProps {
   readonly client: ConsoleClientPort;
   readonly refreshToken: number;
+  readonly headCheckToken?: number;
+  readonly fallbackPollingActive?: boolean;
 }
 
 export function L1AppsBindingsPanel({
   client,
   refreshToken,
+  headCheckToken = 0,
+  fallbackPollingActive = false,
 }: L1AppsBindingsPanelProps): ReactNode {
   const [status, setStatus] = useState<ModuleStatus>("loading");
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<L1AppsBindingsResponse | null>(null);
+  const [newerHeadCid, setNewerHeadCid] = useState<string | null>(null);
   const reqIdRef = useRef(0);
   const activeHeadCidRef = useRef<string | null>(null);
+  const paginatedRef = useRef(false);
+  const lastHeadCheckTokenRef = useRef(headCheckToken);
 
   const load = useCallback(
     async (
@@ -1047,6 +1054,10 @@ export function L1AppsBindingsPanel({
         if (reqId !== reqIdRef.current) return;
         if (!isPagination) {
           activeHeadCidRef.current = res.headCid;
+          paginatedRef.current = false;
+          setNewerHeadCid(null);
+        } else {
+          paginatedRef.current = true;
         }
         setData((prev) => {
           if (!prev || !isPagination) return res;
@@ -1076,6 +1087,35 @@ export function L1AppsBindingsPanel({
     void load(0, 0, false, false);
   }, [load, refreshToken]);
 
+  useEffect(() => {
+    if (headCheckToken === lastHeadCheckTokenRef.current) return;
+    lastHeadCheckTokenRef.current = headCheckToken;
+    let cancelled = false;
+    void client
+      .kernelOverview()
+      .then((overview) => {
+        if (cancelled) return;
+        const latestHead = overview.info.headCid;
+        if (
+          activeHeadCidRef.current !== null &&
+          latestHead === activeHeadCidRef.current
+        ) {
+          return;
+        }
+        if (paginatedRef.current) {
+          setNewerHeadCid(latestHead);
+          return;
+        }
+        void load(0, 0, false, false);
+      })
+      .catch(() => {
+        // Transient head check failure; next backoff tick will retry.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, headCheckToken, load]);
+
   return (
     <section
       className="console-panel"
@@ -1087,6 +1127,16 @@ export function L1AppsBindingsPanel({
           <h2>Apps &amp; Bindings</h2>
           <span className="readonly-badge">Read-Only</span>
           <StatusPill status={status} />
+          {fallbackPollingActive && (
+            <span
+              className="tag-pill"
+              data-testid="l1-host-polling-indicator"
+              data-poll-mode="sse-fallback"
+              title="Kernel SSE is unavailable or stale; foreground backoff head checks watch for Content root changes."
+            >
+              Head Backoff Poll (5–60s)
+            </span>
+          )}
         </div>
         <div className="panel-actions">
           {data && (
@@ -1109,6 +1159,17 @@ export function L1AppsBindingsPanel({
       {error && (
         <div className="console-alert is-error" role="alert">
           {error}
+        </div>
+      )}
+
+      {newerHeadCid && (
+        <div
+          className="console-alert is-warn"
+          role="status"
+          data-testid="apps-bindings-newer-head-notice"
+        >
+          Newer Content root <span className="mono">{newerHeadCid}</span> is
+          available while viewing pinned pages. Click Refresh to renew.
         </div>
       )}
 

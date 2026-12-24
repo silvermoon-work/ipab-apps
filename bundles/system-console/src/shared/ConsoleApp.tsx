@@ -82,6 +82,7 @@ export function ConsoleApp({
   const [servicesRefresh, setServicesRefresh] = useState(0);
   const [activitiesRefresh, setActivitiesRefresh] = useState(0);
   const [appsRefresh, setAppsRefresh] = useState(0);
+  const [appsHeadCheckToken, setAppsHeadCheckToken] = useState(0);
   const [gatewayRefresh, setGatewayRefresh] = useState(0);
 
   // Content browser
@@ -526,18 +527,26 @@ export function ConsoleApp({
     pollIntervalMs,
   ]);
 
-  // Foreground backoff polling (5s -> 60s with +-20% jitter) for L1 Host tabs.
-  // Host `/v1/events` proxies Kernel SSE only (`packages/host/src/l1-host-api.ts`),
-  // so Host-only state changes (disabled services, handoff notes without Kernel session
-  // events, gateway/watchdog/remote-member status) remain uncovered even on healthy SSE.
+  // Foreground backoff polling (5s -> 60s with +-20% jitter) for L1 tabs:
+  // - Services/Activities/Gateway: Host `/v1/events` proxies Kernel SSE only
+  //   (`packages/host/src/l1-host-api.ts`), so Host-only state changes remain
+  //   uncovered even on healthy SSE.
+  // - Apps & Bindings: Kernel SSE covers Content head updates when healthy, so
+  //   activate foreground backoff head checks only while Kernel SSE is down or
+  //   stale, and stop immediately once Kernel SSE recovers.
   const l1HostPollActive =
     (activeTab === "services" ||
       activeTab === "activities" ||
       activeTab === "gateway") &&
     pollIntervalMs > 0;
+  const kernelSseDown =
+    eventsState !== null && (!eventsState.connected || eventsState.stale);
+  const appsFallbackPollActive =
+    activeTab === "apps" && pollIntervalMs > 0 && kernelSseDown;
+  const l1BackoffPollActive = l1HostPollActive || appsFallbackPollActive;
 
   useEffect(() => {
-    if (!l1HostPollActive) return;
+    if (!l1BackoffPollActive) return;
     let cancelled = false;
     let attempt = 0;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -558,6 +567,8 @@ export function ConsoleApp({
           setServicesRefresh((n) => n + 1);
         } else if (activeTab === "activities") {
           setActivitiesRefresh((n) => n + 1);
+        } else if (activeTab === "apps") {
+          setAppsHeadCheckToken((n) => n + 1);
         } else {
           setGatewayRefresh((n) => n + 1);
         }
@@ -592,7 +603,7 @@ export function ConsoleApp({
         document.removeEventListener("visibilitychange", onVisibilityChange);
       }
     };
-  }, [activeTab, l1HostPollActive]);
+  }, [activeTab, l1BackoffPollActive]);
 
   const switchRoot = useCallback(
     (nextRoot: string) => {
@@ -1342,7 +1353,12 @@ export function ConsoleApp({
         )}
 
         {activeTab === "apps" && (
-          <L1AppsBindingsPanel client={client} refreshToken={appsRefresh} />
+          <L1AppsBindingsPanel
+            client={client}
+            refreshToken={appsRefresh}
+            headCheckToken={appsHeadCheckToken}
+            fallbackPollingActive={appsFallbackPollActive}
+          />
         )}
 
         {activeTab === "gateway" && (

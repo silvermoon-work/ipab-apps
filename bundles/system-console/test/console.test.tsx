@@ -3934,4 +3934,286 @@ describe("ConsoleApp UI", { tags: ["unit"] }, () => {
     expect(container.textContent).not.toContain("STALE_LOG_FROM_A");
     expect(container.textContent).not.toContain("STALE_HISTORY_FROM_A");
   });
+
+  it("WI106: drains truncated activity wait page (20 of 21 events) through seq 21 terminal event and then stops polling", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = createMockClient();
+      const origActivities = client.l1Activities.getMockImplementation()!;
+      const waitCalls: Array<{
+        afterSeq: number | undefined;
+        snapshotTail: number | undefined;
+      }> = [];
+      const page1Events = Array.from({ length: 20 }, (_, idx) => ({
+        seq: idx + 1,
+        kind: "activity.updated",
+        at: `2026-01-01T00:00:${String(idx + 1).padStart(2, "0")}Z`,
+        submissionId: null,
+        reason: `ev-${idx + 1}`,
+      }));
+
+      client.l1Activities.mockImplementation((req) => {
+        if (req.action === "wait") {
+          waitCalls.push({
+            afterSeq: req.afterSeq,
+            snapshotTail: req.snapshotTail,
+          });
+          if (waitCalls.length === 1) {
+            return Promise.resolve({
+              action: "wait",
+              available: true,
+              activityId: "act-1",
+              events: page1Events,
+              nextSeq: 20,
+              snapshotTail: 21,
+              hasMore: true,
+              timedOut: false,
+              terminated: false,
+              gapDetected: false,
+              reason: null,
+              checkedAt: "2026-01-01T00:00:20Z",
+            });
+          }
+          return Promise.resolve({
+            action: "wait",
+            available: true,
+            activityId: "act-1",
+            events: [
+              {
+                seq: 21,
+                kind: "activity.terminated",
+                at: "2026-01-01T00:00:21Z",
+                submissionId: null,
+                reason: "final-seq-21",
+              },
+            ],
+            nextSeq: 21,
+            snapshotTail: 21,
+            hasMore: false,
+            timedOut: false,
+            terminated: true,
+            gapDetected: false,
+            reason: "activity stopped",
+            checkedAt: "2026-01-01T00:00:21Z",
+          });
+        }
+        return origActivities(req);
+      });
+
+      const container = await mountConsole(client, 0, true);
+      await click(findButtons(container, "Activities")[0]!);
+      await click(findButtons(container, "Inspect")[0]!);
+
+      // Drain scheduled 0ms follow-up for seq 21
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+
+      expect(waitCalls).toHaveLength(2);
+      expect(waitCalls[1]).toEqual({ afterSeq: 20, snapshotTail: 21 });
+      expect(container.textContent).toContain("activity.terminated");
+      expect(container.textContent).toContain("final-seq-21");
+
+      // Advance well past normal 250ms loop interval; polling must stay stopped
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(waitCalls).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("WI107: runs indicated foreground backoff head checks for Apps & Bindings while Kernel SSE is down, preserves pinned pagination, and stops on recovery", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = createMockClient();
+      const baseEvents = await client.events();
+      const baseOverview = await client.kernelOverview();
+      let sseDown = true;
+      let latestHead = "bafyhead-outage-1";
+      let headCheckCount = 0;
+      const appsCalls: Array<Record<string, unknown>> = [];
+
+      // Keep contentVersion fixed at 0 throughout the Kernel SSE outage
+      client.events.mockImplementation(() =>
+        Promise.resolve({
+          ...baseEvents,
+          connected: !sseDown,
+          stale: sseDown,
+          contentVersion: 0,
+          sessionsVersion: 0,
+          trustVersion: 0,
+          lastEventAt: null,
+          lastError: sseDown ? "Kernel SSE disconnected" : null,
+          l1Available: true,
+          l1Connected: !sseDown,
+          l1Stale: sseDown,
+          l1ServicesVersion: 0,
+          l1ActivitiesVersion: 0,
+          l1GatewayVersion: 0,
+          l1LastEventAt: null,
+          l1LastError: sseDown ? "Kernel SSE disconnected" : null,
+        }),
+      );
+
+      client.kernelOverview.mockImplementation(() => {
+        headCheckCount += 1;
+        return Promise.resolve({
+          ...baseOverview,
+          info: {
+            ...baseOverview.info,
+            headCid: latestHead,
+          },
+          events: {
+            ...baseOverview.events,
+            connected: !sseDown,
+            stale: sseDown,
+            contentVersion: 0,
+            lastError: sseDown ? "Kernel SSE disconnected" : null,
+          },
+        });
+      });
+
+      client.l1AppsBindings.mockImplementation((req) => {
+        appsCalls.push({ ...(req ?? {}) });
+        const requestedRoot = req?.root ?? null;
+        const appsOffset = req?.appsOffset ?? 0;
+        const bindingsOffset = req?.bindingsOffset ?? 0;
+        const headCid = requestedRoot ?? latestHead;
+        return Promise.resolve({
+          headCid,
+          apps: [
+            {
+              name: appsOffset === 0 ? `app-${headCid}-1` : `app-${headCid}-2`,
+              path: `/ipab/apps/app-${headCid}-${appsOffset === 0 ? "1" : "2"}`,
+              cid: "bafyapp1",
+              kind: "bundle",
+              status: "ok",
+              issue: null,
+            },
+          ],
+          totalApps: 2,
+          appsOffset,
+          appsLimit: 1,
+          appsHasMore: appsOffset === 0,
+          bindings: [
+            {
+              schema:
+                bindingsOffset === 0
+                  ? `schema-${headCid}-1`
+                  : `schema-${headCid}-2`,
+              path: `/ipab/open/schema-${headCid}-${bindingsOffset === 0 ? "1" : "2"}`,
+              targetCid: "bafyapp1",
+              kind: "bundle",
+              status: "matched",
+              matchedAliases: ["app-1"],
+              issue: null,
+            },
+          ],
+          totalBindings: 2,
+          bindingsOffset,
+          bindingsLimit: 1,
+          bindingsHasMore: bindingsOffset === 0,
+          fallback: {
+            present: false,
+            path: "/ipab/open/fallback",
+            targetCid: null,
+            kind: null,
+            status: "unset",
+            matchedAliases: [],
+            issue: null,
+          },
+          warnings: [],
+          truncatedScan: false,
+          checkedAt: "2026-01-01T00:00:00Z",
+        });
+      });
+
+      const container = await mountConsole(client, 2000, true);
+      await click(findButtons(container, "Apps & Bindings")[0]!);
+
+      // Indicator must be visible during Kernel SSE outage
+      const indicator = container.querySelector(
+        '[data-testid="l1-host-polling-indicator"]',
+      );
+      expect(indicator).not.toBeNull();
+      expect(indicator?.getAttribute("data-poll-mode")).toBe("sse-fallback");
+      expect(container.textContent).toContain("app-bafyhead-outage-1-1");
+
+      // Advance backoff while head is unchanged -> head check runs, no full reload
+      const callsBeforeSameHead = appsCalls.length;
+      const headChecksBeforeSame = headCheckCount;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6500);
+      });
+      expect(headCheckCount).toBeGreaterThan(headChecksBeforeSame);
+      expect(appsCalls.length).toBe(callsBeforeSameHead);
+
+      // Now Content head changes while contentVersion stays 0 -> unpaginated view auto-refreshes
+      latestHead = "bafyhead-outage-2";
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(13000);
+      });
+      expect(container.textContent).toContain("app-bafyhead-outage-2-1");
+      expect(
+        container.querySelector(
+          '[data-testid="apps-bindings-newer-head-notice"]',
+        ),
+      ).toBeNull();
+
+      // Paginate (Load More Apps) to pin bafyhead-outage-2
+      await click(findButtons(container, "Load More Apps")[0]!);
+      expect(appsCalls[appsCalls.length - 1]?.["root"]).toBe(
+        "bafyhead-outage-2",
+      );
+      expect(container.textContent).toContain("app-bafyhead-outage-2-2");
+
+      // Content head advances again while paginated -> preserve pinned pages & show notice
+      latestHead = "bafyhead-outage-3";
+      const callsBeforePaginatedCheck = appsCalls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(25000);
+      });
+      expect(appsCalls.length).toBe(callsBeforePaginatedCheck);
+      expect(
+        container.querySelector(
+          '[data-testid="apps-bindings-newer-head-notice"]',
+        )?.textContent,
+      ).toContain("bafyhead-outage-3");
+      expect(container.textContent).toContain("app-bafyhead-outage-2-2");
+
+      // Subsequent Load More Bindings still pins bafyhead-outage-2
+      await click(findButtons(container, "Load More Bindings")[0]!);
+      expect(appsCalls[appsCalls.length - 1]?.["root"]).toBe(
+        "bafyhead-outage-2",
+      );
+
+      // Manual Refresh renews to bafyhead-outage-3 and clears notice
+      await click(findButtons(container, "Refresh")[1]!);
+      expect(appsCalls[appsCalls.length - 1]?.["root"]).toBeNull();
+      expect(container.textContent).toContain("app-bafyhead-outage-3-1");
+      expect(
+        container.querySelector(
+          '[data-testid="apps-bindings-newer-head-notice"]',
+        ),
+      ).toBeNull();
+
+      // Recover Kernel SSE -> indicator disappears and head checks stop
+      sseDown = false;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2500);
+      });
+      expect(
+        container.querySelector('[data-testid="l1-host-polling-indicator"]'),
+      ).toBeNull();
+      const headChecksAfterRecovery = headCheckCount;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(70000);
+      });
+      expect(headCheckCount).toBe(headChecksAfterRecovery);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

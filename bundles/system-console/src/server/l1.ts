@@ -1177,6 +1177,11 @@ export class SystemConsoleL1Service {
         locallyTruncated && lastEvent !== undefined
           ? lastEvent.seq
           : waitResult.nextSeq;
+      const hasMore = waitResult.hasMore || locallyTruncated;
+      // Defer terminal status/reason until all buffered events have been drained.
+      const terminated = hasMore ? false : waitResult.terminated;
+      const timedOut = hasMore ? false : waitResult.timedOut;
+      const reason = hasMore ? null : maskOptionalText(waitResult.reason);
 
       return {
         action: "wait",
@@ -1185,11 +1190,11 @@ export class SystemConsoleL1Service {
         events,
         nextSeq,
         snapshotTail: waitResult.snapshotTail,
-        hasMore: waitResult.hasMore || locallyTruncated,
-        timedOut: waitResult.timedOut,
-        terminated: waitResult.terminated,
+        hasMore,
+        timedOut,
+        terminated,
         gapDetected,
-        reason: maskOptionalText(waitResult.reason),
+        reason,
         checkedAt,
       };
     } catch (cause) {
