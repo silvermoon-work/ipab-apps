@@ -13,8 +13,10 @@ interactively previewing Project Template Content Bundles
   `boolean`, `json`) in the browser and renders `.liquid` files in real time
   using the same restricted Liquid tag/filter allowlist as the IPAB CLI.
   Supports **Rendered**, **Source**, and **Split** views.
-- **Copyable CLI command**: generates a shell-quoted `ipab template render`
-  command in PowerShell or POSIX syntax reflecting the current parameter values.
+- **Copyable CLI command (legacy)**: generates a shell-quoted
+  `ipab template render` command in PowerShell or POSIX syntax reflecting the
+  current parameter values. Note: `ipab template render` was removed in IPAB
+  0.3.0; for current runtimes, use browser export or external Liquid tooling.
 - **Local folder preview**: open a local template directory via
   `ipab open <folder>` which snapshots the directory to a content CID and opens
   the MCP App View in the Daemon Browser Host or connected MCP Host.
@@ -43,8 +45,9 @@ interactively previewing Project Template Content Bundles
   `load_bundle`.
 - **Rendered export**: packages rendered output into an uncompressed `.zip`
   archive or single file for browser download. (When running inside IPAB's
-  sandboxed iframe where browser downloads are restricted, use the copyable
-  `ipab template render` command to materialize files on disk.)
+  sandboxed iframe where browser downloads are restricted, open in a browser
+  host that allows downloads or materialize files with external Liquid tooling;
+  the legacy `ipab template render` command was removed in IPAB 0.3.0.)
 
 It is read-only and never installs dependencies, writes to the filesystem, or
 executes template code. Only `show_template` and `read_template` are custom
