@@ -22,9 +22,9 @@ instance's opened root CID:
 - `ui_asset_chunk(part)` — Chunked MCP UI asset loader (app-only).
 
 Launchers that know a standalone file's original name can pass
-`--target-name=NAME` alongside the target CID. The name is display metadata
-for `inspect_root` and preview format selection; reads still address the root
-CID. CID-only launches have no filename metadata.
+`--target-name=NAME` alongside the target CID. The name is display metadata for
+`inspect_root` and preview format selection; reads still address the root CID.
+CID-only launches have no filename metadata.
 
 ## Manifest
 
