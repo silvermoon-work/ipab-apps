@@ -21,6 +21,12 @@ instance's opened root CID:
   KiB per call).
 - `ui_asset_chunk(part)` — Chunked MCP UI asset loader (app-only).
 
+For a named file opened via the fallback binding, `ipab open` passes the
+basename as `--ipab-target-name=NAME` alongside the target CID. Older launchers
+can supply `--target-name=NAME` explicitly. The name is display metadata for
+`inspect_root` and preview format selection; reads still address the root CID.
+CID-only launches have no automatic filename metadata.
+
 ## Manifest
 
 `resources/system-app.json` declares `bindings: [{ "kind": "fallback" }]` so

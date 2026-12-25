@@ -148,6 +148,105 @@ function makeSlice(
 }
 
 describe("InspectorApp UI", { tags: ["unit", "mock"] }, () => {
+  it.each([
+    {
+      source: "direct",
+      name: "good.yaml",
+      text: "--- [1, 2, 3]",
+      mode: "yaml",
+    },
+    {
+      source: "directory",
+      name: "good.yaml",
+      text: "--- [1, 2, 3]",
+      mode: "yaml",
+    },
+    { source: "direct", name: "bad.yaml", text: "--- [1, 2,", mode: "invalid" },
+    {
+      source: "directory",
+      name: "bad.yaml",
+      text: "--- [1, 2,",
+      mode: "invalid",
+    },
+    {
+      source: "direct",
+      name: "notes.txt",
+      text: "--- [1, 2, 3]",
+      mode: "text",
+    },
+    { source: "direct", name: "", text: "--- [1, 2, 3]", mode: "text" },
+  ])(
+    "previews $name from $source using the same structured-mode rules",
+    async ({ source, name, text, mode }) => {
+      const path = source === "directory" ? name : "";
+      const readSlice = vi.fn(() => Promise.resolve(makeSlice({ path, text })));
+      const container = await mountInspector({
+        inspectRoot: () =>
+          Promise.resolve(
+            makeBundleRoot(
+              source === "directory"
+                ? { kind: "directory" }
+                : { kind: "file", ...(name ? { targetName: name } : {}) },
+            ),
+          ),
+        listChildren: () =>
+          Promise.resolve({
+            rootCid: SAMPLE_CID,
+            path: "",
+            cid: SAMPLE_CID,
+            entries: [{ name, path, cid: "bafkreifile1", kind: "file" }],
+            hasMore: false,
+            nextCursor: null,
+          }),
+        readSlice,
+      });
+
+      if (source === "directory") {
+        await click(findTreeItem(container, name));
+      }
+
+      expect(
+        container.querySelector(".bi-preview-title code")?.textContent,
+      ).toBe(name || "/");
+      expect(readSlice).toHaveBeenCalledWith({
+        path,
+        offset: 0,
+        length: 16384,
+      });
+      const code = container.querySelector('[data-testid="preview-code"]');
+      expect(code?.textContent).toBe(text);
+      expect(container.querySelector("textarea, [contenteditable]")).toBeNull();
+
+      if (mode === "yaml") {
+        expect(findButton(container, "Formatted").classList).toContain(
+          "is-active",
+        );
+        const formatted = code?.textContent;
+        expect(formatted).toContain("[1, 2, 3]");
+        await click(findButton(container, "Raw"));
+        expect(findButton(container, "Raw").classList).toContain("is-active");
+        expect(code?.textContent).toBe(text);
+        await click(findButton(container, "Formatted"));
+        expect(findButton(container, "Formatted").classList).toContain(
+          "is-active",
+        );
+        expect(code?.textContent).toBe(formatted);
+      } else {
+        expect(container.textContent).not.toContain("Formatted");
+        expect(container.textContent).not.toContain("Raw");
+      }
+      if (mode === "invalid") {
+        expect(container.textContent).toContain(
+          'Showing plain text fallback (Unclosed flow sequence "[" starting on line 1.).',
+        );
+      } else {
+        expect(container.textContent).not.toContain(
+          "Showing plain text fallback",
+        );
+      }
+    },
+  );
+
   it("renders bundle metadata, tree navigation, JSON/YAML/HTML/binary/empty previews, and load-more cap", async () => {
     const writeText = vi.fn(() => Promise.resolve());
     Object.defineProperty(navigator, "clipboard", {

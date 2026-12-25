@@ -1065,6 +1065,7 @@ export function L1AppsBindingsPanel({
             ...res,
             apps: appendApps ? [...prev.apps, ...res.apps] : prev.apps,
             appsOffset: appendApps ? res.appsOffset : prev.appsOffset,
+            appsLimit: appendApps ? res.appsLimit : prev.appsLimit,
             appsHasMore: appendApps ? res.appsHasMore : prev.appsHasMore,
             bindings: appendBindings
               ? [...prev.bindings, ...res.bindings]
@@ -1072,6 +1073,9 @@ export function L1AppsBindingsPanel({
             bindingsOffset: appendBindings
               ? res.bindingsOffset
               : prev.bindingsOffset,
+            bindingsLimit: appendBindings
+              ? res.bindingsLimit
+              : prev.bindingsLimit,
             bindingsHasMore: appendBindings
               ? res.bindingsHasMore
               : prev.bindingsHasMore,

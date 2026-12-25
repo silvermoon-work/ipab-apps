@@ -89,9 +89,11 @@ export async function readUiAssetChunk(
   };
 }
 
-const IPAB_HOST_MARKER_PATTERN = /^--ipab-[a-z0-9][a-z0-9-]*(?:=.*)?$/;
+const IPAB_HOST_MARKER_PATTERN = /^--ipab-[a-z0-9][a-z0-9-]*(?:=.*)?$/s;
 const IPAB_RUN_ID_PREFIX = "--ipab-run-id=";
 const IPAB_ACTIVITY_ID_PREFIX = "--ipab-activity-id=";
+const IPAB_TARGET_NAME_PREFIX = "--ipab-target-name=";
+const TARGET_NAME_PREFIX = "--target-name=";
 
 export function stripIpabHostMarkers(argv: readonly string[]): string[] {
   return argv.filter((arg) => !IPAB_HOST_MARKER_PATTERN.test(arg));
@@ -100,6 +102,7 @@ export function stripIpabHostMarkers(argv: readonly string[]): string[] {
 export interface ParsedInspectorArgv {
   readonly rootCid: string;
   readonly appCid: string | null;
+  readonly targetName?: string;
 }
 
 export function parseInspectorArgv(
@@ -110,10 +113,35 @@ export function parseInspectorArgv(
     stripIpabHostMarkers(argv),
     explicitAppCid,
   );
+  const launchNames = argv
+    .filter((arg) => arg.startsWith(IPAB_TARGET_NAME_PREFIX))
+    .map((arg) => arg.slice(IPAB_TARGET_NAME_PREFIX.length));
+  const names =
+    launchNames.length > 0
+      ? launchNames
+      : parsed.restArgv
+          .filter((arg) => arg.startsWith(TARGET_NAME_PREFIX))
+          .map((arg) => arg.slice(TARGET_NAME_PREFIX.length));
+  const [targetName] = names;
+  if (
+    names.length > 1 ||
+    (targetName !== undefined &&
+      (!targetName ||
+        targetName === "." ||
+        targetName === ".." ||
+        targetName.includes("/") ||
+        targetName.includes("\\")))
+  ) {
+    throw new InspectorToolError(
+      "INVALID_ARGUMENT",
+      "Expected a single filename in the target name metadata.",
+    );
+  }
   const positional = parsed.restArgv.filter((arg) => !arg.startsWith("-"));
   const unknownFlags = parsed.restArgv.filter(
     (arg) =>
       arg.startsWith("-") &&
+      !arg.startsWith(TARGET_NAME_PREFIX) &&
       arg !== "--read-only" &&
       arg !== "--readonly" &&
       arg !== "--read-only=true" &&
@@ -146,6 +174,7 @@ export function parseInspectorArgv(
   return {
     rootCid,
     appCid: parsed.appCid ?? null,
+    ...(targetName !== undefined ? { targetName } : {}),
   };
 }
 
@@ -433,6 +462,9 @@ export async function createBundleInspectorServerForKernel(ctx: {
   const service = new BundleInspectorService({
     client: ctx.kernel.client,
     rootCid: parsed.rootCid,
+    ...(parsed.targetName !== undefined
+      ? { targetName: parsed.targetName }
+      : {}),
     ...(ctx.kernel.signal ? { signal: ctx.kernel.signal } : {}),
   });
 

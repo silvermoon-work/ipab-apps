@@ -425,10 +425,11 @@ export function InspectorApp({
     }
   }, [root]);
 
+  const previewPath = preview?.path || root?.targetName || "";
   const previewKind: PreviewKind = useMemo(() => {
     if (!preview || preview.encoding === null) return "text";
-    return detectPreviewKind(preview.path, preview.encoding);
-  }, [preview]);
+    return detectPreviewKind(previewPath, preview.encoding);
+  }, [preview, previewPath]);
 
   const parsedStructured = useMemo(() => {
     if (!preview || preview.encoding !== "utf-8" || preview.truncated) {
@@ -703,7 +704,7 @@ export function InspectorApp({
             <>
               <div className="bi-pane-header">
                 <div className="bi-preview-title">
-                  <code>{preview.path || "/"}</code>
+                  <code>{previewPath || "/"}</code>
                   {preview.totalLength !== null && (
                     <span className="bi-muted">
                       {formatByteSize(preview.totalLength)}
