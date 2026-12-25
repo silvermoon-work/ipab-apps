@@ -678,14 +678,25 @@ describe(
         appCid: null,
         targetName: "good.yaml",
       });
+      expect(
+        parseInspectorArgv([
+          SAMPLE_CID,
+          "--ipab-target-name=notes.txt",
+          "--target-name=good.yaml",
+        ]),
+      ).toEqual({
+        rootCid: SAMPLE_CID,
+        appCid: null,
+        targetName: "notes.txt",
+      });
       expect(() =>
         parseInspectorArgv([SAMPLE_CID, "--target-name=dir/good.yaml"]),
       ).toThrow(/single filename/);
       expect(() =>
         parseInspectorArgv([
           SAMPLE_CID,
-          "--target-name=good.yaml",
-          "--target-name=notes.txt",
+          "--ipab-target-name=good.yaml",
+          "--ipab-target-name=notes.txt",
         ]),
       ).toThrow(/single filename/);
     });
@@ -921,7 +932,7 @@ describe(
           ),
         },
       } as unknown as KernelClient;
-      const argv = [SAMPLE_CID, "--target-name=good.yaml"];
+      const argv = [SAMPLE_CID, "--ipab-target-name=good.yaml"];
       const server = await createBundleInspectorServerForKernel({
         argv,
         appCid: SAMPLE_APP_CID,

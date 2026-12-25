@@ -89,9 +89,10 @@ export async function readUiAssetChunk(
   };
 }
 
-const IPAB_HOST_MARKER_PATTERN = /^--ipab-[a-z0-9][a-z0-9-]*(?:=.*)?$/;
+const IPAB_HOST_MARKER_PATTERN = /^--ipab-[a-z0-9][a-z0-9-]*(?:=.*)?$/s;
 const IPAB_RUN_ID_PREFIX = "--ipab-run-id=";
 const IPAB_ACTIVITY_ID_PREFIX = "--ipab-activity-id=";
+const IPAB_TARGET_NAME_PREFIX = "--ipab-target-name=";
 const TARGET_NAME_PREFIX = "--target-name=";
 
 export function stripIpabHostMarkers(argv: readonly string[]): string[] {
@@ -112,12 +113,18 @@ export function parseInspectorArgv(
     stripIpabHostMarkers(argv),
     explicitAppCid,
   );
-  const nameArgs = parsed.restArgv.filter((arg) =>
-    arg.startsWith(TARGET_NAME_PREFIX),
-  );
-  const targetName = nameArgs[0]?.slice(TARGET_NAME_PREFIX.length);
+  const launchNames = argv
+    .filter((arg) => arg.startsWith(IPAB_TARGET_NAME_PREFIX))
+    .map((arg) => arg.slice(IPAB_TARGET_NAME_PREFIX.length));
+  const names =
+    launchNames.length > 0
+      ? launchNames
+      : parsed.restArgv
+          .filter((arg) => arg.startsWith(TARGET_NAME_PREFIX))
+          .map((arg) => arg.slice(TARGET_NAME_PREFIX.length));
+  const [targetName] = names;
   if (
-    nameArgs.length > 1 ||
+    names.length > 1 ||
     (targetName !== undefined &&
       (!targetName ||
         targetName === "." ||
@@ -127,7 +134,7 @@ export function parseInspectorArgv(
   ) {
     throw new InspectorToolError(
       "INVALID_ARGUMENT",
-      "Expected a single filename in --target-name=NAME.",
+      "Expected a single filename in the target name metadata.",
     );
   }
   const positional = parsed.restArgv.filter((arg) => !arg.startsWith("-"));
