@@ -3599,6 +3599,92 @@ describe("ConsoleApp UI", { tags: ["unit"] }, () => {
     }
   });
 
+  it.each([
+    { pages: 2, order: ["Apps", "Bindings"] },
+    { pages: 2, order: ["Bindings", "Apps"] },
+    { pages: 3, order: ["Apps", "Bindings", "Apps", "Bindings"] },
+  ] as const)(
+    "paginates $pages pages independently in order $order",
+    async ({ pages, order }) => {
+      const client = createMockClient();
+      const baseline = await client.l1AppsBindings();
+      const headCid = "bafy-pagination";
+      client.l1AppsBindings.mockImplementation((req) => {
+        const appsOffset = req?.appsOffset ?? 0;
+        const bindingsOffset = req?.bindingsOffset ?? 0;
+        return Promise.resolve({
+          ...baseline,
+          headCid,
+          apps: [
+            {
+              name: `app-${appsOffset}`,
+              path: `/ipab/apps/app-${appsOffset}`,
+              cid: "bafyapp",
+              kind: "bundle",
+              status: "ok",
+              issue: null,
+            },
+          ],
+          totalApps: pages,
+          appsOffset,
+          appsLimit: 1,
+          appsHasMore: appsOffset + 1 < pages,
+          bindings: [
+            {
+              schema: `schema-${bindingsOffset}`,
+              path: `/ipab/open/schema-${bindingsOffset}`,
+              targetCid: "bafyapp",
+              kind: "bundle",
+              status: "matched",
+              matchedAliases: ["app-0"],
+              issue: null,
+            },
+          ],
+          totalBindings: pages,
+          bindingsOffset,
+          bindingsLimit: 1,
+          bindingsHasMore: bindingsOffset + 1 < pages,
+        });
+      });
+
+      const container = await mountConsole(client);
+      await click(findButtons(container, "Apps & Bindings")[0]!);
+      const names = (table: string) =>
+        Array.from(
+          container.querySelectorAll(
+            `[data-testid="${table}"] tbody td:first-child`,
+          ),
+          (cell) => cell.textContent,
+        );
+      const shown = { Apps: 1, Bindings: 1 };
+      for (const list of order) {
+        await click(findButtons(container, `Load More ${list}`)[0]!);
+        expect(client.l1AppsBindings).toHaveBeenLastCalledWith({
+          root: headCid,
+          appsOffset: list === "Apps" ? shown.Apps : 0,
+          bindingsOffset: list === "Bindings" ? shown.Bindings : 0,
+        });
+        shown[list]++;
+        expect(names("registered-apps-table")).toEqual(
+          Array.from({ length: shown.Apps }, (_, i) => `app-${i}`),
+        );
+        expect(names("schema-bindings-table")).toEqual(
+          Array.from({ length: shown.Bindings }, (_, i) => `schema-${i}`),
+        );
+        expect(findButtons(container, "Load More Apps")).toHaveLength(
+          shown.Apps < pages ? 1 : 0,
+        );
+        expect(findButtons(container, "Load More Bindings")).toHaveLength(
+          shown.Bindings < pages ? 1 : 0,
+        );
+        expect(
+          container.querySelector('[data-testid="apps-bindings-head"]')
+            ?.textContent,
+        ).toBe(`Root ${headCid}`);
+      }
+    },
+  );
+
   it("WI101: renews latest Content head on Apps & Bindings refresh and pins active headCid across Load More pages", async () => {
     const client = createMockClient();
     const appsCalls: Array<Record<string, unknown>> = [];
@@ -4188,11 +4274,24 @@ describe("ConsoleApp UI", { tags: ["unit"] }, () => {
       expect(appsCalls[appsCalls.length - 1]?.["root"]).toBe(
         "bafyhead-outage-2",
       );
+      expect(container.textContent).toContain("Root bafyhead-outage-2");
+      expect(container.textContent).toContain("app-bafyhead-outage-2-2");
+      expect(container.textContent).toContain("schema-bafyhead-outage-2-2");
+      expect(findButtons(container, "Load More Apps")).toHaveLength(0);
+      expect(findButtons(container, "Load More Bindings")).toHaveLength(0);
 
       // Manual Refresh renews to bafyhead-outage-3 and clears notice
       await click(findButtons(container, "Refresh")[1]!);
       expect(appsCalls[appsCalls.length - 1]?.["root"]).toBeNull();
+      expect(container.textContent).toContain("Root bafyhead-outage-3");
       expect(container.textContent).toContain("app-bafyhead-outage-3-1");
+      expect(container.textContent).toContain("schema-bafyhead-outage-3-1");
+      expect(container.textContent).not.toContain("app-bafyhead-outage-2-2");
+      expect(container.textContent).not.toContain("schema-bafyhead-outage-2-2");
+      expect(container.textContent).not.toContain("app-bafyhead-outage-3-2");
+      expect(container.textContent).not.toContain("schema-bafyhead-outage-3-2");
+      expect(findButtons(container, "Load More Apps")).toHaveLength(1);
+      expect(findButtons(container, "Load More Bindings")).toHaveLength(1);
       expect(
         container.querySelector(
           '[data-testid="apps-bindings-newer-head-notice"]',
