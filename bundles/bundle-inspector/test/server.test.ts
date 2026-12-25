@@ -906,6 +906,60 @@ describe(
       ).toThrow(InspectorToolError);
     });
 
+    it("reports the launch filename through MCP without using it to address the root slice", async () => {
+      const base = createMockKernelClient();
+      const mockKernel = {
+        ...base,
+        content: {
+          ...base.content,
+          inspect: vi.fn(() =>
+            Promise.resolve({
+              rootCid: SAMPLE_CID,
+              cid: SAMPLE_CID,
+              node: { kind: "file" as const, size: "5" },
+            }),
+          ),
+        },
+      } as unknown as KernelClient;
+      const argv = [SAMPLE_CID, "--target-name=good.yaml"];
+      const server = await createBundleInspectorServerForKernel({
+        argv,
+        appCid: SAMPLE_APP_CID,
+        kernel: { client: mockKernel, argv },
+      });
+      const client = new Client({ name: "test-client", version: "0.0.0" });
+      const [clientTransport, serverTransport] =
+        InMemoryTransport.createLinkedPair();
+      await Promise.all([
+        server.connect(serverTransport),
+        client.connect(clientTransport),
+      ]);
+
+      try {
+        const root = await client.callTool({ name: "inspect_root" });
+        expect(root.isError).not.toBe(true);
+        expect(root.structuredContent).toMatchObject({
+          kind: "file",
+          readOnly: true,
+          targetName: "good.yaml",
+        });
+        const slice = await client.callTool({
+          name: "read_slice",
+          arguments: { path: "", offset: 0, length: 5 },
+        });
+        expect(slice.isError).not.toBe(true);
+        expect(slice.structuredContent).toMatchObject({
+          path: "",
+          text: "hello",
+        });
+        expect(base.downloadFile).toHaveBeenCalledWith(
+          expect.objectContaining({ target: { root: SAMPLE_CID, path: "/" } }),
+        );
+      } finally {
+        await Promise.all([client.close(), server.close()]);
+      }
+    });
+
     it("registers strictly read-only tools and serves MCP calls over InMemoryTransport", async () => {
       const baseClient = createMockKernelClient();
       const service = new BundleInspectorService({
