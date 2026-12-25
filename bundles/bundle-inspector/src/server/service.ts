@@ -149,17 +149,20 @@ async function readBoundedStreamRange(
 export interface BundleInspectorServiceOptions {
   readonly client: InspectorKernelClient;
   readonly rootCid: string;
+  readonly targetName?: string;
   readonly signal?: AbortSignal;
 }
 
 export class BundleInspectorService {
   private readonly client: InspectorKernelClient;
   readonly rootCid: string;
+  private readonly targetName?: string | undefined;
   private readonly defaultSignal?: AbortSignal | undefined;
 
   constructor(options: BundleInspectorServiceOptions) {
     this.client = options.client;
     this.rootCid = options.rootCid;
+    this.targetName = options.targetName;
     this.defaultSignal = options.signal;
   }
 
@@ -279,6 +282,9 @@ export class BundleInspectorService {
     return {
       rootCid: this.rootCid,
       kind: node.kind,
+      ...(node.kind === "file" && this.targetName !== undefined
+        ? { targetName: this.targetName }
+        : {}),
       readOnly: true,
       size: node.size,
       entries: null,
