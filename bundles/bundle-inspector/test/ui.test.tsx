@@ -148,6 +148,66 @@ function makeSlice(
 }
 
 describe("InspectorApp UI", { tags: ["unit", "mock"] }, () => {
+  it.each([
+    { name: "good.yaml", text: "--- [1, 2, 3]", mode: "yaml" },
+    { name: "bad.yaml", text: "--- [1, 2,", mode: "invalid" },
+    { name: "notes.txt", text: "--- [1, 2, 3]", mode: "text" },
+    { name: undefined, text: "--- [1, 2, 3]", mode: "text" },
+  ])(
+    "previews a standalone file named $name without using its name as a read path",
+    async ({ name, text, mode }) => {
+      const readSlice = vi.fn(() =>
+        Promise.resolve(makeSlice({ path: "", text })),
+      );
+      const container = await mountInspector({
+        inspectRoot: () =>
+          Promise.resolve(
+            makeBundleRoot({
+              kind: "file",
+              ...(name !== undefined ? { targetName: name } : {}),
+            }),
+          ),
+        listChildren: vi.fn(),
+        readSlice,
+      });
+
+      expect(
+        container.querySelector(".bi-preview-title code")?.textContent,
+      ).toBe(name ?? "/");
+      expect(readSlice).toHaveBeenCalledWith({
+        path: "",
+        offset: 0,
+        length: 16384,
+      });
+      const code = container.querySelector('[data-testid="preview-code"]');
+      expect(code?.textContent).toBe(text);
+      expect(container.querySelector("textarea, [contenteditable]")).toBeNull();
+
+      if (mode === "yaml") {
+        expect(findButton(container, "Formatted").classList).toContain(
+          "is-active",
+        );
+        await click(findButton(container, "Raw"));
+        expect(findButton(container, "Raw").classList).toContain("is-active");
+        expect(code?.textContent).toBe(text);
+        await click(findButton(container, "Formatted"));
+        expect(findButton(container, "Formatted").classList).toContain(
+          "is-active",
+        );
+      } else {
+        expect(container.textContent).not.toContain("Formatted");
+        expect(container.textContent).not.toContain("Raw");
+      }
+      if (mode === "invalid") {
+        expect(container.textContent).toContain("Showing plain text fallback");
+      } else {
+        expect(container.textContent).not.toContain(
+          "Showing plain text fallback",
+        );
+      }
+    },
+  );
+
   it("renders bundle metadata, tree navigation, JSON/YAML/HTML/binary/empty previews, and load-more cap", async () => {
     const writeText = vi.fn(() => Promise.resolve());
     Object.defineProperty(navigator, "clipboard", {

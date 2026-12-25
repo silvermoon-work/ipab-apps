@@ -670,6 +670,26 @@ describe(
       );
     });
 
+    it("keeps optional target name separate from the pinned root CID", () => {
+      expect(
+        parseInspectorArgv([SAMPLE_CID, "--target-name=good.yaml"]),
+      ).toEqual({
+        rootCid: SAMPLE_CID,
+        appCid: null,
+        targetName: "good.yaml",
+      });
+      expect(() =>
+        parseInspectorArgv([SAMPLE_CID, "--target-name=dir/good.yaml"]),
+      ).toThrow(/single filename/);
+      expect(() =>
+        parseInspectorArgv([
+          SAMPLE_CID,
+          "--target-name=good.yaml",
+          "--target-name=notes.txt",
+        ]),
+      ).toThrow(/single filename/);
+    });
+
     it("resolves fallback appCid from env or session markers", async () => {
       const client = {
         session: {

@@ -58,6 +58,7 @@ export interface ManifestDiagnostic {
 export interface InspectRootResponse {
   readonly rootCid: string;
   readonly kind: RootKind;
+  readonly targetName?: string;
   readonly readOnly: true;
   readonly size: string | null;
   readonly entries: string | null;
