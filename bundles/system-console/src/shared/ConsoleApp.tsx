@@ -492,7 +492,8 @@ export function ConsoleApp({
           if (contentChanged) {
             void loadOverview();
             if (activeTab === "apps") {
-              setAppsRefresh((n) => n + 1);
+              // SSE recovery invalidates the version even if the head is unchanged.
+              setAppsHeadCheckToken((n) => n + 1);
             }
           }
           if (sessionsChanged && activeTab === "sessions") {

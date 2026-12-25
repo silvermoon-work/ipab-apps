@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
+import { ConsoleEventTracker } from "../src/server/host.js";
 import { ConsoleApp } from "../src/shared/ConsoleApp.js";
 import type { ConsoleClientPort } from "../src/shared/model.js";
 
@@ -4020,6 +4021,170 @@ describe("ConsoleApp UI", { tags: ["unit"] }, () => {
       });
       expect(waitCalls).toHaveLength(2);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    {
+      scenario: "unchanged head and pinned pages",
+      changed: false,
+      pinned: true,
+    },
+    { scenario: "changed head and pinned pages", changed: true, pinned: true },
+    {
+      scenario: "changed head on the first page",
+      changed: true,
+      pinned: false,
+    },
+  ])("Task 11: SSE recovery with $scenario", async ({ changed, pinned }) => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const tracker = new ConsoleEventTracker({
+      signal: controller.signal,
+      initialReconnectMs: 2500,
+      client: {
+        async *subscribeEvents({ lastEventId, signal }) {
+          yield {
+            id: lastEventId ? "after-reconnect" : "before-disconnect",
+            event: "session.stateChanged",
+            data: {
+              sessionId: "sess-run",
+              appCid: "bafyapp1",
+              argv: [],
+              startedAt: "2026-01-01T00:00:00Z",
+              state: { kind: "running" },
+            },
+          };
+          if (!lastEventId) return;
+          await new Promise<void>((resolve) => {
+            if (signal?.aborted) resolve();
+            else
+              signal?.addEventListener("abort", () => resolve(), {
+                once: true,
+              });
+          });
+        },
+      },
+    });
+
+    try {
+      const client = createMockClient();
+      const overview = await client.kernelOverview();
+      const page = await client.l1AppsBindings();
+      const pinnedHead = page.headCid;
+      let head = pinnedHead;
+      client.events.mockImplementation(() =>
+        Promise.resolve(tracker.snapshot()),
+      );
+      client.kernelOverview.mockImplementation(() =>
+        Promise.resolve({
+          ...overview,
+          info: { ...overview.info, headCid: head },
+          events: tracker.snapshot(),
+        }),
+      );
+      client.l1AppsBindings.mockImplementation(
+        ({ root, appsOffset = 0, bindingsOffset = 0 } = {}) => {
+          const headCid = root ?? head;
+          return Promise.resolve({
+            ...page,
+            headCid,
+            apps: [
+              {
+                ...page.apps[0]!,
+                name: `app-${headCid}-${appsOffset}`,
+                path: `/apps/${appsOffset}`,
+              },
+            ],
+            appsOffset,
+            appsLimit: 1,
+            totalApps: 3,
+            appsHasMore: appsOffset < 2,
+            bindings: [
+              {
+                ...page.bindings[0]!,
+                schema: `schema-${headCid}-${bindingsOffset}`,
+                path: `/bindings/${bindingsOffset}`,
+              },
+            ],
+            bindingsOffset,
+            bindingsLimit: 1,
+            totalBindings: 3,
+            bindingsHasMore: bindingsOffset < 2,
+          });
+        },
+      );
+
+      const container = await mountConsole(client, 1000);
+      await click(findButtons(container, "Apps & Bindings")[0]!);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(
+        container.querySelector('[data-poll-mode="sse-fallback"]'),
+      ).not.toBeNull();
+      const duringOutage = tracker.snapshot();
+      if (pinned) {
+        await click(findButtons(container, "Load More Apps")[0]!);
+        await click(findButtons(container, "Load More Bindings")[0]!);
+      }
+      client.l1AppsBindings.mockClear();
+      if (changed) head = "bafynewhead";
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+
+      expect(tracker.snapshot()).toMatchObject({
+        connected: true,
+        lastCursor: "after-reconnect",
+        contentVersion: duringOutage.contentVersion + 1,
+        sessionsVersion: duringOutage.sessionsVersion + 2,
+      });
+      expect(
+        container.querySelector('[data-poll-mode="sse-fallback"]'),
+      ).toBeNull();
+      const notice = () =>
+        container.querySelector(
+          '[data-testid="apps-bindings-newer-head-notice"]',
+        );
+      if (pinned) {
+        expect(client.l1AppsBindings).not.toHaveBeenCalled();
+        expect(container.textContent).toContain(`app-${pinnedHead}-1`);
+        expect(container.textContent).toContain(`schema-${pinnedHead}-1`);
+        if (changed) expect(notice()?.textContent).toContain(head);
+        else expect(notice()).toBeNull();
+
+        await click(findButtons(container, "Load More Apps")[0]!);
+        expect(client.l1AppsBindings).toHaveBeenLastCalledWith({
+          root: pinnedHead,
+          appsOffset: 2,
+          bindingsOffset: 0,
+        });
+        expect(container.textContent).toContain(`app-${pinnedHead}-2`);
+        expect(container.textContent).toContain(`schema-${pinnedHead}-1`);
+      }
+
+      const overviewCalls = client.kernelOverview.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(70_000);
+      });
+      expect(client.kernelOverview).toHaveBeenCalledTimes(overviewCalls);
+
+      if (changed) {
+        if (pinned) await click(findButtons(container, "Refresh")[1]!);
+        expect(client.l1AppsBindings).toHaveBeenLastCalledWith({
+          root: null,
+          appsOffset: 0,
+          bindingsOffset: 0,
+        });
+        expect(container.textContent).toContain(`app-${head}-0`);
+        expect(container.textContent).not.toContain(`app-${pinnedHead}`);
+        expect(notice()).toBeNull();
+      }
+    } finally {
+      await tracker.stop();
       vi.useRealTimers();
     }
   });
