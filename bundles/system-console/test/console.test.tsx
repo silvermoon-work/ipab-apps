@@ -445,7 +445,7 @@ function createMockClient(): MockConsoleClient {
               {
                 activityId: "act-1",
                 appCid: "bafyact1",
-                targetId: "ipab://local/notes/doc1",
+                targetId: "/notes/doc1",
                 lifecycle: "active",
                 processState: "running",
                 linkState: "detached",
@@ -472,7 +472,7 @@ function createMockClient(): MockConsoleClient {
             activity: {
               activityId: req.activityId,
               appCid: "bafyact1",
-              targetId: "ipab://local/notes/doc1",
+              targetId: "/notes/doc1",
               lifecycle: "active",
               processState: "running",
               linkState: "detached",
@@ -1588,7 +1588,7 @@ describe("ConsoleApp UI", { tags: ["unit"] }, () => {
               {
                 activityId: "act-p1",
                 appCid: "bafy1",
-                targetId: "ipab://local/notes/p1",
+                targetId: "/notes/p1",
                 lifecycle: "active",
                 processState: "running",
                 linkState: "attached",
@@ -1615,7 +1615,7 @@ describe("ConsoleApp UI", { tags: ["unit"] }, () => {
             {
               activityId: "act-p2",
               appCid: "bafy2",
-              targetId: "ipab://local/notes/p2",
+              targetId: "/notes/p2",
               lifecycle: "closed",
               processState: "exited",
               linkState: "detached",
@@ -1642,7 +1642,7 @@ describe("ConsoleApp UI", { tags: ["unit"] }, () => {
           activity: {
             activityId: req.activityId,
             appCid: "bafy1",
-            targetId: "ipab://local/notes/p1",
+            targetId: "/notes/p1",
             lifecycle: "active",
             processState: "running",
             linkState: "attached",
@@ -2060,7 +2060,7 @@ describe("ConsoleApp UI", { tags: ["unit"] }, () => {
               {
                 activityId: "act-rich",
                 appCid: "bafyrich",
-                targetId: "ipab://local/doc",
+                targetId: "/doc",
                 lifecycle: "detached",
                 processState: "running",
                 linkState: "detached",
@@ -2087,7 +2087,7 @@ describe("ConsoleApp UI", { tags: ["unit"] }, () => {
             activity: {
               activityId: "act-rich",
               appCid: "bafyrich",
-              targetId: "ipab://local/doc",
+              targetId: "/doc",
               lifecycle: "detached",
               processState: "running",
               linkState: "detached",
@@ -3851,7 +3851,7 @@ describe("ConsoleApp UI", { tags: ["unit"] }, () => {
     const makeActivity = (id: string) => ({
       activityId: id,
       appCid: `bafy-${id}`,
-      targetId: `ipab://local/${id}`,
+      targetId: `/${id}`,
       lifecycle: "active",
       processState: "running",
       linkState: "attached",

@@ -130,7 +130,7 @@ function createMockL1Client(): {
     activity: {
       activityId: "act-1",
       appCid: "bafyact1",
-      targetId: "ipab://local/notes/1",
+      targetId: "/notes/1",
       lifecycle: "active",
       processState: "running",
       linkState: "detached",
@@ -483,6 +483,9 @@ describe("SystemConsoleL1Service", { tags: ["unit"] }, () => {
     if (actList.action === "list" && actList.available) {
       expect(actList.activities[0]?.detachedSince).toBe("2026-01-01T00:05:00Z");
     }
+    expect(actList).toMatchObject({
+      activities: [{ activityId: "act-1", targetId: "/notes/1" }],
+    });
 
     const actInspect = await svc.activities({
       action: "inspect",
@@ -495,6 +498,9 @@ describe("SystemConsoleL1Service", { tags: ["unit"] }, () => {
         "secret_token_12345678",
       );
     }
+    expect(actInspect).toMatchObject({
+      activity: { activityId: "act-1", targetId: "/notes/1" },
+    });
 
     const actLogs = await svc.activities({
       action: "read_logs",
@@ -677,7 +683,7 @@ describe("SystemConsoleL1Service", { tags: ["unit"] }, () => {
         activity: {
           activityId: "act-2",
           appCid: "bafyapp1",
-          targetId: "ipab://local/notes/doc2",
+          targetId: "/notes/doc2",
           lifecycle: "active",
           processState: "running",
           linkState: "attached",
