@@ -4060,9 +4060,13 @@ describe("ConsoleApp UI", { tags: ["unit"] }, () => {
           await new Promise<void>((resolve) => {
             if (signal?.aborted) resolve();
             else
-              signal?.addEventListener("abort", () => resolve(), {
-                once: true,
-              });
+              signal?.addEventListener(
+                "abort",
+                () => {
+                  resolve();
+                },
+                { once: true },
+              );
           });
         },
       },
